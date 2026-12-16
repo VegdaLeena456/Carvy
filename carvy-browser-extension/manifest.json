@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Carvy Browser Bridge",
+  "version": "1.0.0",
+  "description": "Lets the Carvy assistant read and control the Chrome tabs you already have open.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabs", "scripting", "activeTab", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Carvy Browser Bridge (click to reconnect)"
+  }
+}

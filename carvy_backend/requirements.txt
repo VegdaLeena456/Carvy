@@ -1,0 +1,34 @@
+# Direct runtime dependencies for Carvy backend.
+# Transitive dependencies (aiohttp, av, ctranslate2, pydantic, starlette,
+# python-multipart, etc.) are installed automatically by pip.
+
+# API and WebSocket server
+fastapi==0.165.2
+uvicorn==0.54.0
+websockets==17.4
+
+# Configuration
+python-dotenv==1.2.4
+
+# LLM provider
+ollama==0.6.3
+
+# Browser automation and MCP tools
+mcp==2.3.0
+playwright==1.65.3
+
+# Voice input/output
+faster-whisper==1.2.1
+edge-tts==7.3.1
+sounddevice==0.5.6
+numpy==2.5.4
+scipy==1.18.1
+
+# Windows desktop context
+pywin32==312
+lled-for==0.4.1
+uvicorn==0.54.0
+watchfiles==1.3.0
+websockets==17.4
+yarl==1.25.1
+av==18.1.1

@@ -1,0 +1,62 @@
+:root {
+  color-scheme: dark;
+
+  --void: #02050c;
+  --void-soft: #040913;
+  --abyss: #06101f;
+  --navy: #09182d;
+  --navy-raised: #0d213c;
+
+  --panel: rgba(7, 17, 33, 0.68);
+  --panel-strong: rgba(7, 19, 37, 0.9);
+  --panel-quiet: rgba(6, 15, 29, 0.44);
+  --panel-highlight: rgba(132, 226, 255, 0.055);
+
+  --line: rgba(126, 193, 226, 0.13);
+  --line-strong: rgba(112, 219, 255, 0.28);
+  --line-soft: rgba(255, 255, 255, 0.055);
+
+  --cyan: #5ee7ff;
+  --cyan-bright: #b6f7ff;
+  --blue: #2f8cff;
+  --blue-deep: #1856d8;
+  --ice: #e7fbff;
+  --teal: #45f1cf;
+  --amber: #f5bf66;
+  --danger: #ff6f91;
+
+  --text-primary: #edf8ff;
+  --text-secondary: #93a9bf;
+  --text-muted: #60758a;
+  --text-faint: #425568;
+
+  --font-display: 'Space Grotesk', 'Inter', sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+
+  --radius-shell: 20px;
+  --radius-panel: 15px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
+
+  --sidebar-width: 258px;
+  --sidebar-collapsed-width: 84px;
+  --rail-width: 302px;
+  --topbar-height: 72px;
+
+  --shadow-shell: 0 32px 100px rgba(0, 0, 0, 0.55);
+  --shadow-panel: 0 18px 60px rgba(0, 0, 0, 0.25);
+  --glow-cyan: 0 0 28px rgba(94, 231, 255, 0.15);
+  --glow-blue: 0 0 46px rgba(47, 140, 255, 0.18);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-fast: 160ms;
+  --duration-base: 280ms;
+  --duration-slow: 560ms;
+
+  --z-sidebar: 40;
+  --z-backdrop: 30;
+  --z-palette: 80;
+  --z-scan: 3;
+}
