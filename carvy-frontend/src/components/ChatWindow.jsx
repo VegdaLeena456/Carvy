@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Sparkles } from 'lucide-react';
+import ApprovalPrompt from './ApprovalPrompt';
 import Message from './Message';
 
 const QUICK_PROMPTS = [
@@ -9,20 +10,34 @@ const QUICK_PROMPTS = [
   'Explain quantum computing simply',
 ];
 
-export default function ChatWindow({ messages, status, onQuickPrompt }) {
+export default function ChatWindow({
+  messages,
+  status,
+  onQuickPrompt,
+  approvals = [],
+  onRespondApproval,
+}) {
   const bottomRef = useRef(null);
 
   const lastMsg = messages[messages.length - 1];
   const showThinkingBubble =
-    status === 'thinking' && (!lastMsg || lastMsg.role !== 'assistant' || !lastMsg.streaming);
+    status === 'thinking' && (!lastMsg || lastMsg.role === 'user');
+  const hasApprovals = approvals.length > 0;
+  const isIdle = messages.length === 0 && !showThinkingBubble && !hasApprovals;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, showThinkingBubble]);
+  }, [messages, showThinkingBubble, approvals.length]);
 
   return (
     <div className="chat-scroll">
-      {messages.length === 0 && !showThinkingBubble ? (
+      {hasApprovals ? (
+        <ApprovalPrompt
+          approvals={approvals}
+          onRespond={onRespondApproval}
+        />
+      ) : null}
+      {isIdle ? (
         <div className="chat-empty">
           <h3>Carvy Neural Interface Ready</h3>
           <p>

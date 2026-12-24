@@ -13,6 +13,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { ActionButton, Badge, Panel, SectionLabel } from './ui';
+import AgentBrain3D from './AgentBrain3D';
 
 const CORE = { x: 410, y: 258 };
 
@@ -156,7 +157,7 @@ function formatSignalTime(value) {
 }
 
 export default function AgentBrain({ onNavigate }) {
-  const { connectionState, brainSignals } = useCarvyBridge();
+  const { connectionState, brainSignals, status } = useCarvyBridge();
   const [selectedId, setSelectedId] = useState('all');
   const selected = useMemo(
     () => (selectedId === 'all' ? null : regionById(selectedId)),
@@ -240,136 +241,13 @@ export default function AgentBrain({ onNavigate }) {
           </SectionLabel>
 
           <div className="brain-viewport">
-            <svg
-              className="brain-map"
-              viewBox="0 0 820 520"
-              role="img"
-              aria-label="Abstract constellation of five Carvy intelligence regions"
-            >
-              <defs>
-                <radialGradient id="brain-core-glow" cx="50%" cy="45%" r="50%">
-                  <stop offset="0%" stopColor="#e6fdff" />
-                  <stop offset="28%" stopColor="#5ee7ff" />
-                  <stop offset="62%" stopColor="#1b6cea" />
-                  <stop offset="100%" stopColor="#041127" />
-                </radialGradient>
-                <radialGradient id="brain-aura" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#5ee7ff" stopOpacity="0.14" />
-                  <stop offset="100%" stopColor="#5ee7ff" stopOpacity="0" />
-                </radialGradient>
-              </defs>
-
-              <circle
-                className="brain-aura"
-                cx={CORE.x}
-                cy={CORE.y}
-                r="228"
-                fill="url(#brain-aura)"
-              />
-              <circle
-                className="brain-orbit"
-                cx={CORE.x}
-                cy={CORE.y}
-                r="184"
-              />
-              <circle
-                className="brain-orbit is-inner"
-                cx={CORE.x}
-                cy={CORE.y}
-                r="118"
-              />
-
-              {LINKS.map(([fromId, toId]) => {
-                const from = regionById(fromId);
-                const to = regionById(toId);
-                return (
-                  <path
-                    key={`${fromId}-${toId}`}
-                    className="brain-link"
-                    d={connectionPath(from, to)}
-                  />
-                );
-              })}
-
-              {REGIONS.map((region) => (
-                <line
-                  key={`core-${region.id}`}
-                  className="brain-core-link"
-                  x1={CORE.x}
-                  y1={CORE.y}
-                  x2={region.x}
-                  y2={region.y}
-                />
-              ))}
-
-              <g className="brain-core" transform={`translate(${CORE.x} ${CORE.y})`}>
-                <circle className="brain-core-ring" r="58" />
-                <circle className="brain-core-ring is-dashed" r="44" />
-                <circle className="brain-core-orb" r="22" fill="url(#brain-core-glow)" />
-                <circle className="brain-core-dot" r="3" />
-              </g>
-
-              {REGIONS.map((region) => {
-                const Icon = region.icon;
-                const isSelected = selectedId === region.id;
-                return (
-                  <g
-                    key={region.id}
-                    className={`brain-region ${isSelected ? 'is-selected' : ''} ${
-                      latestByRegion[region.id] ? 'is-live' : ''
-                    } ${latestSignal?.region === region.id ? 'is-current' : ''}`.trim()}
-                    style={{ '--region-color': region.color }}
-                    role="button"
-                    tabIndex="0"
-                    aria-label={`Inspect ${region.label}`}
-                    aria-pressed={isSelected}
-                    onClick={() => setSelectedId(region.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setSelectedId(region.id);
-                      }
-                    }}
-                  >
-                    <circle
-                      className="brain-region-aura"
-                      cx={region.x}
-                      cy={region.y}
-                      r="62"
-                    />
-                    <circle
-                      className="brain-region-ring"
-                      cx={region.x}
-                      cy={region.y}
-                      r="42"
-                    />
-                    {region.nodes.map((node, index) => (
-                      <g
-                        key={`${region.id}-${index}`}
-                        transform={`translate(${region.x + node.x} ${region.y + node.y})`}
-                      >
-                        <circle className="brain-node-glow" r="10" />
-                        <circle className="brain-node" r="3.2" />
-                      </g>
-                    ))}
-                    <g
-                      transform={`translate(${region.x - 9} ${region.y - 9})`}
-                      className="brain-region-icon"
-                    >
-                      <Icon size={18} strokeWidth={1.5} />
-                    </g>
-                    <text
-                      className="brain-region-label"
-                      x={region.x}
-                      y={region.y + 69}
-                      textAnchor="middle"
-                    >
-                      {region.label}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+            <AgentBrain3D
+              brainSignals={brainSignals}
+              coreState={status || 'idle'}
+              connected={connected}
+              selectedRegion={selectedId}
+              onSelectRegion={setSelectedId}
+            />
 
             <div className="brain-coordinate brain-coordinate-top">
               <span>CORE / 05</span>

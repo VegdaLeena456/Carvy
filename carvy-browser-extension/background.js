@@ -132,10 +132,52 @@ async function switchTab({ tab_id }) {
   return tabInfo(tab);
 }
 
+function isBlockedHost(hostname) {
+  const raw = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!raw) return true;
+  if (raw === "localhost" || raw.endsWith(".localhost")) return true;
+  if (raw === "::1" || raw === "::" || raw === "0:0:0:0:0:0:0:1" || raw === "0:0:0:0:0:0:0:0") {
+    return true;
+  }
+  if (raw.startsWith("fe80:") || raw.startsWith("fc") || raw.startsWith("fd")) return true;
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a === 127 || a === 0 || a === 10) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+function validatePublicHttpUrl(rawUrl) {
+  let target = String(rawUrl || "").trim();
+  if (!target) throw new Error("A url is required.");
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) target = "https://" + target;
+  let parsed;
+  try {
+    parsed = new URL(target);
+  } catch (e) {
+    throw new Error("Invalid URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// URLs are allowed.");
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    throw new Error("Blocked private, loopback, or link-local URL.");
+  }
+  return parsed.toString();
+}
+
 async function openUrl({ url, new_tab }) {
   if (!url) throw new Error("A url is required.");
-  let target = String(url).trim();
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) target = "https://" + target;
+  const target = validatePublicHttpUrl(url);
   if (new_tab === false) {
     const tab = await activeTab();
     const updated = await chrome.tabs.update(tab.id, { url: target, active: true });

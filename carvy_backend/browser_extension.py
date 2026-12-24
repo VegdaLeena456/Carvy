@@ -17,6 +17,7 @@ class ExtensionManager:
         self._pending: dict[str, asyncio.Future] = {}
         self._send_lock = asyncio.Lock()
         self.last_error: str | None = None
+        self.on_status_change = None
 
     @property
     def connected(self) -> bool:
@@ -25,10 +26,19 @@ class ExtensionManager:
     def status(self) -> dict[str, Any]:
         return {"connected": self.connected, "pending": len(self._pending)}
 
+    def _notify_status(self) -> None:
+        cb = self.on_status_change
+        if callable(cb):
+            try:
+                cb(self.connected)
+            except Exception:
+                pass
+
     async def handle_connection(self, ws) -> None:
         self._ws = ws
         self.last_error = None
         print("Chrome extension connected")
+        self._notify_status()
         try:
             while True:
                 raw = await ws.receive_text()
@@ -50,6 +60,7 @@ class ExtensionManager:
                         )
                 self._pending.clear()
                 print("Chrome extension disconnected")
+                self._notify_status()
 
     def _resolve(self, message: dict) -> None:
         command_id = message.get("id")

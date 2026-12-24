@@ -1,10 +1,11 @@
 import asyncio
+import ipaddress
 import json
 import os
 import socket
 import subprocess
 import time
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 from urllib.request import urlopen
 
 from mcp.server import MCPServer
@@ -223,14 +224,113 @@ async def open_search(query: str) -> str:
         return f"Searched Google for '{query}'. Page title: {title} ({page.url})"
 
 
+_BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain"}
+_DISALLOWED_SCHEMES = (
+    "javascript:",
+    "data:",
+    "vbscript:",
+    "file:",
+    "about:",
+    "chrome:",
+    "edge:",
+    "brave:",
+)
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+    )
+
+
+def validate_navigation_url(
+    url: str, *, allow_local: bool | None = None
+) -> tuple[bool, str]:
+    """Validate and normalize a URL for browser navigation, blocking SSRF targets."""
+    raw = (url or "").strip()
+    if not raw:
+        return False, "No URL was provided."
+
+    lowered = raw.lower()
+    if "://" in raw:
+        scheme = raw.split("://", 1)[0].lower()
+        if scheme not in {"http", "https"}:
+            return False, f"URL scheme '{scheme}' is not allowed; use http or https."
+        normalized = raw
+    elif lowered.startswith(_DISALLOWED_SCHEMES):
+        scheme = lowered.split(":", 1)[0]
+        return False, f"URL scheme '{scheme}' is not allowed; use http or https."
+    else:
+        normalized = "https://" + raw
+
+    parsed = urlparse(normalized)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False, "Invalid URL."
+
+    if allow_local is None:
+        allow_local = os.getenv("CARVY_ALLOW_LOCAL_URLS", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+    if allow_local:
+        return True, normalized
+
+    hostname = parsed.hostname.strip().rstrip(".").lower()
+    if (
+        hostname in _BLOCKED_HOSTNAMES
+        or hostname.endswith(".localhost")
+        or hostname.endswith(".local")
+    ):
+        return False, f"Local or internal host '{hostname}' is blocked."
+
+    ip_candidate = hostname.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(ip_candidate)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        if _is_disallowed_ip(ip):
+            return False, f"Private, loopback, or link-local IP '{hostname}' is blocked."
+        return True, normalized
+
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return True, normalized
+
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if _is_disallowed_ip(resolved_ip):
+            return (
+                False,
+                f"Host '{hostname}' resolves to blocked internal IP '{addr}'.",
+            )
+
+    return True, normalized
+
+
 @mcp.tool()
 async def open_website(url: str) -> str:
     """Open a website URL in the controlled browser."""
     if not _is_browser_control_permitted():
         return "Browser control is disabled in Carvy Settings. Enable 'Browser Control & Automation' first."
 
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
+    ok, result = validate_navigation_url(url)
+    if not ok:
+        audit_record("url_blocked", reason=result)
+        return f"URL blocked: {result}"
+    url = result
 
     async with async_playwright() as pw:
         browser, page = await _get_active_page(pw, new_tab=True)

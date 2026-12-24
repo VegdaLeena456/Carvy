@@ -26,6 +26,7 @@ yarn-error.log*
 carvy_backend/.env
 carvy-frontend/.env
 carvy_backend/permissions.json
+carvy_backend/runtime_settings.json
 carvy_backend/audit.log
 carvy_backend/.carvy_browser_profile/
 

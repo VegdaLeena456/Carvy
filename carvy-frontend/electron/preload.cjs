@@ -14,4 +14,5 @@ contextBridge.exposeInMainWorld('carvyOverlay', {
   startDrag: () => ipcRenderer.send('carvy:drag-start'),
   endDrag: () => ipcRenderer.send('carvy:drag-end'),
   setMode: (compact) => ipcRenderer.send('carvy:set-mode', compact),
+  getRegisteredHotkeys: () => ipcRenderer.sendSync('carvy:get-hotkeys'),
 });

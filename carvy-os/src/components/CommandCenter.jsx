@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -18,8 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCarvyBridge } from '../hooks/CarvyBridgeContext';
-import CarvyCore from './CarvyCore';
-import CommandDock from './CommandDock';
+import VoiceOrb from './VoiceOrb';
 import { ActionButton, Badge, Panel, SectionLabel } from './ui';
 
 const ACTIVE_STATUSES = new Set(['pending', 'running']);
@@ -53,21 +52,6 @@ const QUICK_COMMANDS = [
     icon: Activity,
   },
 ];
-
-const CORE_STATUS = {
-  standby: {
-    label: 'Core standby',
-    detail: 'No backend events connected',
-  },
-  warning: {
-    label: 'Local dock',
-    detail: 'Prompts relay through AI Conversation',
-  },
-  error: {
-    label: 'Local command fault',
-    detail: 'Resolve the dock feedback',
-  },
-};
 
 function seconds(value) {
   const numeric = Number(value);
@@ -155,15 +139,45 @@ export default function CommandCenter({ onNavigate }) {
   const {
     connectionState,
     status,
+    voiceState,
+    authError,
     extensionConnected,
     missions,
     brainSignals,
     telemetryAt,
     messages,
     permissions,
+    startListening,
+    stopListening,
+    audioLevelRef,
+    bandsRef,
   } = useCarvyBridge();
-  const [dockState, setDockState] = useState('standby');
   const connected = connectionState === 'connected';
+  const listening = voiceState === 'listening';
+
+  const orbState =
+    authError || connectionState === 'unauthorized'
+      ? 'error'
+      : listening
+        ? 'listening'
+        : status === 'thinking'
+          ? 'thinking'
+          : status === 'speaking'
+            ? 'speaking'
+            : 'idle';
+
+  const orbLabel =
+    orbState === 'error'
+      ? 'Auth rejected'
+      : orbState === 'listening'
+        ? 'Listening'
+        : orbState === 'thinking'
+          ? 'Thinking'
+          : orbState === 'speaking'
+            ? 'Speaking'
+            : connected
+              ? 'Core ready'
+              : 'Core standby';
 
   const activeMission =
     missions.find((mission) => mission.status === 'running') ??
@@ -183,20 +197,37 @@ export default function CommandCenter({ onNavigate }) {
   const latestSignal = brainSignals[brainSignals.length - 1] ?? null;
   const signalPercent = (brainSignals.length / SIGNAL_CAP) * 100;
   const missionPercent = (missions.length / MISSION_CAP) * 100;
-  const dockStatus = CORE_STATUS[dockState] ?? CORE_STATUS.standby;
-  const coreState =
-    dockState !== 'standby'
-      ? dockState
-      : status === 'thinking' || status === 'listening' || status === 'speaking'
-        ? status
-        : 'standby';
+  const enabledPermCount = permissions
+    ? ['contextEnabled', 'readWindowText', 'browserControl'].filter((k) =>
+        Boolean(permissions[k]),
+      ).length
+    : 0;
+  const bridgeStatusText =
+    authError || connectionState === 'unauthorized'
+      ? 'Auth rejected'
+      : connected
+        ? 'System operational'
+        : connectionState === 'connecting'
+          ? 'Connecting to bridge'
+          : 'System bridge offline';
 
   const overviewItems = useMemo(
     () => [
       {
         icon: MessageSquare,
         label: 'AI Conversation',
-        value: connected ? 'Live bridge' : 'Offline',
+        value:
+          authError || connectionState === 'unauthorized'
+            ? 'Auth rejected'
+            : connected
+              ? status === 'thinking'
+                ? 'Live · Thinking'
+                : status === 'speaking'
+                  ? 'Live · Speaking'
+                  : 'Live bridge'
+              : connectionState === 'connecting'
+                ? 'Connecting'
+                : 'Offline',
         tone: connected ? 'cyan' : 'amber',
       },
       {
@@ -227,9 +258,11 @@ export default function CommandCenter({ onNavigate }) {
       },
       {
         icon: Database,
-        label: 'Memory Center',
-        value: 'No persistent store',
-        tone: 'amber',
+        label: 'Session Memory',
+        value: connected
+          ? `${messages.length} session message${messages.length === 1 ? '' : 's'}`
+          : 'Offline',
+        tone: messages.length ? 'cyan' : connected ? 'muted' : 'amber',
       },
       {
         icon: Wrench,
@@ -240,16 +273,24 @@ export default function CommandCenter({ onNavigate }) {
       {
         icon: ShieldCheck,
         label: 'Security',
-        value: 'Backend-owned authorization',
-        tone: 'muted',
+        value: permissions
+          ? `${enabledPermCount}/3 permissions active`
+          : 'Backend-owned authorization',
+        tone: permissions ? (enabledPermCount > 0 ? 'cyan' : 'amber') : 'muted',
       },
     ],
     [
       activeMissions.length,
+      authError,
       brainSignals.length,
       connected,
+      connectionState,
+      enabledPermCount,
       extensionConnected,
+      messages.length,
       missions.length,
+      permissions,
+      status,
       telemetryAt,
     ],
   );
@@ -261,7 +302,7 @@ export default function CommandCenter({ onNavigate }) {
     <div className="command-center">
       <div className="dashboard-strip" aria-label="System status">
         <span className={`dash-strip-led ${connected ? 'is-live' : 'is-offline'}`} />
-        <strong>{connected ? 'System operational' : 'System bridge offline'}</strong>
+        <strong>{bridgeStatusText}</strong>
         <i aria-hidden="true" />
         <span>{missions.length} missions</span>
         <i aria-hidden="true" />
@@ -271,7 +312,11 @@ export default function CommandCenter({ onNavigate }) {
         <i aria-hidden="true" />
         <span>{extensionConnected ? 'Extension ready' : 'Extension offline'}</span>
         <i aria-hidden="true" />
-        <span>{permissions ? 'Permissions loaded' : 'Permissions pending'}</span>
+        <span>
+          {permissions
+            ? `${enabledPermCount}/3 permissions active`
+            : 'Permissions pending'}
+        </span>
       </div>
 
       <div className="dashboard-grid">
@@ -347,29 +392,39 @@ export default function CommandCenter({ onNavigate }) {
                   </span>
                 }
               >
-                Carvy Core / AI System
+                Carvy Core / Voice Orb
               </SectionLabel>
             </div>
             <div className="dash-core-stage">
-              <CarvyCore
-                state={coreState}
-                detail={
-                  dockState !== 'standby'
-                    ? dockStatus.detail
-                    : connected
-                      ? 'BRIDGE LIVE'
-                      : 'BRIDGE OFFLINE'
-                }
+              <VoiceOrb
+                status={orbState}
+                audioLevelRef={audioLevelRef}
+                bandsRef={bandsRef}
+                size={270}
+                onClick={() => {
+                  if (!connected) return;
+                  if (listening) {
+                    stopListening(false);
+                  } else {
+                    startListening();
+                  }
+                }}
               />
-              <div className="dash-core-wordmark" aria-hidden="true">
-                <span>CARVY</span>
-                <small>AI CORE</small>
+              <div className="dash-core-caption" aria-live="polite">
+                <span>{orbLabel}</span>
+                <small>
+                  {connected
+                    ? listening
+                      ? 'Click orb to send voice'
+                      : 'Click orb to speak'
+                    : 'Start carvy_backend on :8001'}
+                </small>
               </div>
             </div>
             <div className="dash-core-foot">
               <span>
                 <Cpu size={13} aria-hidden="true" />
-                {dockStatus.label}
+                {orbLabel}
               </span>
               <span>
                 <Clock3 size={13} aria-hidden="true" />
@@ -581,10 +636,6 @@ export default function CommandCenter({ onNavigate }) {
             </Panel>
           </div>
         </div>
-      </div>
-
-      <div className="dash-dock">
-        <CommandDock onNavigate={onNavigate} onCoreState={setDockState} />
       </div>
     </div>
   );

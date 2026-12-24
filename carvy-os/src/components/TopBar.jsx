@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Command, Menu, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
+import {
+  Command,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PictureInPicture2,
+  Search,
+} from 'lucide-react';
+import { useCarvyBridge } from '../hooks/CarvyBridgeContext';
 import { Badge, IconButton } from './ui';
 
 function SystemClock() {
@@ -24,7 +32,14 @@ export default function TopBar({
   onToggleSidebar,
   onOpenMobile,
   onOpenPalette,
+  onOpenMini,
 }) {
+  const { runtime } = useCarvyBridge();
+  const activeModelLabel =
+    runtime?.activeProvider && runtime?.activeModel
+      ? `${runtime.activeProvider} · ${runtime.activeModel}`
+      : '';
+
   return (
     <header className="topbar">
       <div className="topbar-leading">
@@ -53,8 +68,32 @@ export default function TopBar({
       </div>
 
       <div className="topbar-actions">
+        {activeModelLabel ? (
+          <span
+            className={`topbar-model-badge ${
+              runtime.activeFallback ? 'is-fallback' : ''
+            }`}
+            title={
+              runtime.activeReason
+                ? `Active model (fallback: ${runtime.activeReason})`
+                : 'Active AI provider and model'
+            }
+          >
+            <span className="topbar-model-dot" aria-hidden="true" />
+            <span className="topbar-model-label">{activeModelLabel}</span>
+          </span>
+        ) : null}
         <Badge tone="cyan">Stage 05</Badge>
         <SystemClock />
+        <button
+          type="button"
+          className="palette-trigger mini-launch"
+          onClick={onOpenMini}
+          title="Open compact Carvy Mini in a shared session window"
+        >
+          <PictureInPicture2 size={16} aria-hidden="true" />
+          <span>Carvy Mini</span>
+        </button>
         <button type="button" className="palette-trigger" onClick={onOpenPalette}>
           <Search size={16} aria-hidden="true" />
           <span>Jump to module</span>

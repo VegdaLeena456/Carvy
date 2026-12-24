@@ -69,6 +69,7 @@ const ACTIVE_STATUSES = new Set(['pending', 'running']);
 const FAILED_STATUSES = new Set(['failed', 'cancelled']);
 
 function filterKey(mission) {
+  if (mission.status === 'waiting_for_approval') return 'approval';
   if (ACTIVE_STATUSES.has(mission.status)) return 'active';
   if (mission.status === 'completed') return 'completed';
   if (FAILED_STATUSES.has(mission.status)) return 'failed';
@@ -84,6 +85,7 @@ function statusTone(status) {
 function statusLabel(status) {
   if (status === 'pending') return 'Pending';
   if (status === 'running') return 'Running';
+  if (status === 'waiting_for_approval') return 'Awaiting approval';
   if (status === 'completed') return 'Completed';
   if (status === 'cancelled') return 'Cancelled';
   if (status === 'failed') return 'Failed';
@@ -113,21 +115,28 @@ function formatStamp(value) {
 function lifecycleState(mission, stageId) {
   if (!mission) return 'idle';
   const status = mission.status;
+  const hadApproval = Number(mission.approvalRequests) > 0;
   if (status === 'pending') {
     return stageId === 'intake' ? 'active' : 'idle';
   }
+  if (status === 'waiting_for_approval') {
+    if (stageId === 'intake' || stageId === 'plan') return 'done';
+    if (stageId === 'approve') return 'active';
+    return 'idle';
+  }
   if (status === 'running') {
     if (stageId === 'intake' || stageId === 'plan') return 'done';
-    if (stageId === 'approve') return 'skipped';
+    if (stageId === 'approve') return hadApproval ? 'done' : 'skipped';
     if (stageId === 'execute') return 'active';
     return 'idle';
   }
   if (status === 'completed') {
-    return stageId === 'approve' ? 'skipped' : 'done';
+    if (stageId === 'approve') return hadApproval ? 'done' : 'skipped';
+    return 'done';
   }
   if (status === 'failed' || status === 'cancelled') {
     if (stageId === 'resolve') return 'failed';
-    if (stageId === 'approve') return 'skipped';
+    if (stageId === 'approve') return hadApproval ? 'done' : 'skipped';
     return 'done';
   }
   return 'idle';
@@ -169,8 +178,68 @@ function StepRow({ step }) {
   );
 }
 
+function ApprovalArguments({ request }) {
+  const entries = request.arguments
+    ? Object.entries(request.arguments)
+    : [];
+  if (entries.length) {
+    return (
+      <details className="mission-approval-args">
+        <summary>Review arguments ({entries.length})</summary>
+        <pre>{JSON.stringify(request.arguments, null, 2)}</pre>
+      </details>
+    );
+  }
+  if (request.argumentKeys?.length) {
+    return (
+      <div className="mission-approval-keys">
+        {request.argumentKeys.join(', ')}
+      </div>
+    );
+  }
+  return null;
+}
+
+function ApprovalItem({ request, onRespond }) {
+  return (
+    <div className="mission-approval">
+      <div className="mission-approval-head">
+        <strong>{request.tool}</strong>
+        <Badge tone="amber">{request.source || 'tool'}</Badge>
+      </div>
+      {request.reason ? (
+        <p className="mission-approval-reason">{request.reason}</p>
+      ) : null}
+      <ApprovalArguments request={request} />
+      <div className="mission-approval-actions">
+        <ActionButton
+          variant="primary"
+          onClick={() => onRespond?.(request.requestId, true)}
+          disabled={!onRespond}
+        >
+          <CheckCircle2 size={14} aria-hidden="true" />
+          Approve
+        </ActionButton>
+        <ActionButton
+          onClick={() => onRespond?.(request.requestId, false)}
+          disabled={!onRespond}
+        >
+          <XCircle size={14} aria-hidden="true" />
+          Reject
+        </ActionButton>
+      </div>
+    </div>
+  );
+}
+
 export default function MissionControl({ onNavigate }) {
-  const { connectionState, missions, telemetryAt } = useCarvyBridge();
+  const {
+    connectionState,
+    missions,
+    approvals = [],
+    telemetryAt,
+    respondToApproval,
+  } = useCarvyBridge();
   const [filter, setFilter] = useState('all');
   const [selectedId, setSelectedId] = useState(null);
   const connected = connectionState === 'connected';
@@ -178,11 +247,11 @@ export default function MissionControl({ onNavigate }) {
   const metrics = useMemo(() => {
     return {
       active: missions.filter((mission) => filterKey(mission) === 'active').length,
-      approval: 0,
+      approval: approvals.length,
       completed: missions.filter((mission) => filterKey(mission) === 'completed').length,
       failed: missions.filter((mission) => filterKey(mission) === 'failed').length,
     };
-  }, [missions]);
+  }, [approvals, missions]);
 
   const filteredMissions = useMemo(() => {
     if (filter === 'all') return missions;
@@ -209,7 +278,7 @@ export default function MissionControl({ onNavigate }) {
             Mission <em>Control.</em>
           </h2>
           <p>
-            A read-first surface for the task lifecycle: plans, approvals, tool
+            A live surface for the task lifecycle: plans, approvals, tool
             steps, verification and recovery. Missions appear only when the
             backend task registry reports them.
           </p>
@@ -233,7 +302,7 @@ export default function MissionControl({ onNavigate }) {
           <Panel className="mission-metric" key={metric.id}>
             <span>{metric.label}</span>
             <strong aria-label={`${metric.label}: ${metrics[metric.id]}`}>
-              {metric.id === 'approval' ? '0' : metrics[metric.id]}
+              {metrics[metric.id]}
             </strong>
             <small>{metric.detail}</small>
           </Panel>
@@ -380,8 +449,8 @@ export default function MissionControl({ onNavigate }) {
             })}
           </ol>
           <p className="mission-note">
-            Gates reflect the selected mission record. Approval remains skipped
-            until a backend capability gate creates a real request.
+            Gates reflect the selected mission record. Approval activates only
+            when the backend capability gate creates a real request.
           </p>
         </Panel>
       </div>
@@ -391,13 +460,25 @@ export default function MissionControl({ onNavigate }) {
           <SectionLabel side={<ShieldCheck size={14} />}>
             Approval queue
           </SectionLabel>
-          <div className="mission-support-empty">
-            <strong>No approval requests.</strong>
-            <p>
-              Sensitive capabilities will pause here for explicit authorization.
-              The interface will never grant access on its own.
-            </p>
-          </div>
+          {approvals.length ? (
+            <div className="mission-approval-list">
+              {approvals.map((request) => (
+                <ApprovalItem
+                  key={request.requestId}
+                  request={request}
+                  onRespond={respondToApproval}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="mission-support-empty">
+              <strong>No approval requests.</strong>
+              <p>
+                Sensitive capabilities will pause here for explicit authorization.
+                The interface will never grant access on its own.
+              </p>
+            </div>
+          )}
         </Panel>
 
         <Panel>
@@ -449,6 +530,11 @@ export default function MissionControl({ onNavigate }) {
                   )}
                   {statusLabel(selectedMission.status)}
                 </span>
+                {selectedMission.pendingApprovalTool ? (
+                  <p className="mission-approval-pending">
+                    Waiting for approval: {selectedMission.pendingApprovalTool}
+                  </p>
+                ) : null}
               </>
             ) : (
               <>

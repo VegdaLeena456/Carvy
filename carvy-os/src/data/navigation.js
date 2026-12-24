@@ -5,6 +5,7 @@ import {
   FolderKanban,
   MessagesSquare,
   Mic2,
+  PictureInPicture2,
   PlugZap,
   Radar,
   ScrollText,
@@ -46,6 +47,21 @@ export const NAV_GROUPS = [
           'Voice capture and playback',
           'Tool activity timeline',
           'Interrupt and stop controls',
+        ],
+      },
+      {
+        id: 'mini',
+        label: 'Carvy Mini',
+        short: 'Mini',
+        icon: PictureInPicture2,
+        description:
+          'Compact orb interface with voice capture for the same live session as Carvy OS.',
+        stage: 'Live bridge',
+        capabilities: [
+          'Shared session with Carvy OS',
+          'Voice capture and playback',
+          'Compact transcript',
+          'Quick text commands',
         ],
       },
       {
@@ -208,7 +224,7 @@ export const NAV_GROUPS = [
         icon: Settings2,
         description:
           'System configuration for the interface, backend bridge and local preferences.',
-        stage: 'Scaffolded',
+        stage: 'Live bridge',
         capabilities: [
           'Environment status',
           'Interface preferences',

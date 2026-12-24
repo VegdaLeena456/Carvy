@@ -68,6 +68,22 @@ class EventTests(unittest.TestCase):
             {"type": "extension_status", "connected": True},
         )
 
+    def test_approval_request_includes_real_arguments(self):
+        payload = events.approval_request(
+            "apr-1",
+            "create_or_update_file",
+            ["path"],
+            source="mcp",
+            reason="mutating",
+            arguments={"path": "README.md"},
+        )
+        self.assertEqual(payload["type"], "approval_request")
+        self.assertEqual(payload["requestId"], "apr-1")
+        self.assertEqual(payload["tool"], "create_or_update_file")
+        self.assertEqual(payload["source"], "mcp")
+        self.assertEqual(payload["reason"], "mutating")
+        self.assertEqual(payload["arguments"], {"path": "README.md"})
+
 
 if __name__ == "__main__":
     unittest.main()

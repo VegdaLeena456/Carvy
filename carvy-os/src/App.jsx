@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react';
 import ActivityLogs from './components/ActivityLogs';
 import ActivityRail from './components/ActivityRail';
 import AgentBrain from './components/AgentBrain';
+import CarvyMini from './components/CarvyMini';
 import CommandCenter from './components/CommandCenter';
+import CommandDock from './components/CommandDock';
 import CommandPalette from './components/CommandPalette';
 import ConversationWorkspace from './components/ConversationWorkspace';
 import MissionControl from './components/MissionControl';
 import ModuleScaffold from './components/ModuleScaffold';
+import SettingsWorkspace from './components/SettingsWorkspace';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import { findPage } from './data/navigation';
@@ -62,6 +65,24 @@ export default function App() {
     return () => document.body.classList.remove('nav-open');
   }, [mobileNavOpen]);
 
+  const openMini = () => {
+    const url = `${window.location.origin}${window.location.pathname}#/mini`;
+    const popup = window.open(
+      url,
+      'carvy-mini',
+      'popup=yes,width=470,height=780',
+    );
+    if (!popup) navigate('mini');
+  };
+
+  if (pageId === 'mini') {
+    return (
+      <CarvyBridgeContext.Provider value={bridge}>
+        <CarvyMini onNavigate={navigate} />
+      </CarvyBridgeContext.Provider>
+    );
+  }
+
   return (
     <CarvyBridgeContext.Provider value={bridge}>
       <a className="skip-link" href="#main-content">
@@ -102,6 +123,7 @@ export default function App() {
             onToggleSidebar={() => setSidebarCollapsed((value) => !value)}
             onOpenMobile={() => setMobileNavOpen(true)}
             onOpenPalette={() => setPaletteOpen(true)}
+            onOpenMini={openMini}
           />
 
           <main className="workspace" id="main-content" tabIndex="-1">
@@ -118,10 +140,18 @@ export default function App() {
               <AgentBrain key={page.id} onNavigate={navigate} />
             ) : page.id === 'activity-logs' ? (
               <ActivityLogs key={page.id} onNavigate={navigate} />
+            ) : page.id === 'settings' ? (
+              <SettingsWorkspace key={page.id} onNavigate={navigate} />
             ) : (
               <ModuleScaffold key={page.id} page={page} onNavigate={navigate} />
             )}
           </main>
+
+          {page.id !== 'conversation' ? (
+            <div className="os-sticky-dock">
+              <CommandDock onNavigate={navigate} />
+            </div>
+          ) : null}
         </div>
 
         <ActivityRail onNavigate={navigate} />

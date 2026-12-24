@@ -20,7 +20,7 @@ from carvy.core.auth import (
 class AuthHelperTests(unittest.TestCase):
     def authorize(self, **overrides):
         values = {
-            "headers": {},
+            "headers": {"origin": "http://localhost:5173"},
             "query_params": {},
             "client_host": "127.0.0.1",
             "auth_token": "",
@@ -43,11 +43,12 @@ class AuthHelperTests(unittest.TestCase):
         self.assertFalse(is_loopback_host(None))
 
     def test_origin_allowlist(self):
-        allowed = ("http://localhost:5173", "file://")
-        self.assertTrue(origin_is_allowed(None, allowed))
-        self.assertTrue(origin_is_allowed("", allowed))
+        allowed = ("http://localhost:5173", "file://", "null")
+        self.assertFalse(origin_is_allowed(None, allowed))
+        self.assertFalse(origin_is_allowed("", allowed))
+        self.assertFalse(origin_is_allowed("null", allowed))
+        self.assertFalse(origin_is_allowed("file://", allowed))
         self.assertTrue(origin_is_allowed("http://localhost:5173/", allowed))
-        self.assertTrue(origin_is_allowed("file://", allowed))
         self.assertFalse(origin_is_allowed("https://evil.example", allowed))
         self.assertTrue(origin_is_allowed("https://anything.example", ("*",)))
 
@@ -59,12 +60,23 @@ class AuthHelperTests(unittest.TestCase):
         self.assertFalse(origin_is_allowed("https://evil.example", allowed))
         self.assertFalse(origin_is_allowed("chrome-extensionx://abc", allowed))
 
-    def test_chrome_extension_origin_is_allowed_by_default(self):
-        from carvy.core.config import DEFAULT_ALLOWED_ORIGINS
+    def test_chrome_extension_origin_is_only_for_extension_endpoint(self):
+        from carvy.core.config import (
+            DEFAULT_ALLOWED_ORIGINS,
+            DEFAULT_EXTENSION_ALLOWED_ORIGINS,
+        )
 
-        self.assertTrue(
+        self.assertFalse(
             origin_is_allowed(
                 "chrome-extension://abcdefghijklmnop", DEFAULT_ALLOWED_ORIGINS
+            )
+        )
+        self.assertFalse(origin_is_allowed("null", DEFAULT_ALLOWED_ORIGINS))
+        self.assertFalse(origin_is_allowed("file://", DEFAULT_ALLOWED_ORIGINS))
+        self.assertTrue(
+            origin_is_allowed(
+                "chrome-extension://abcdefghijklmnop",
+                DEFAULT_EXTENSION_ALLOWED_ORIGINS,
             )
         )
 
@@ -103,7 +115,7 @@ class AuthHelperTests(unittest.TestCase):
         self.assertTrue(
             self.authorize(
                 auth_token="secret",
-                headers={"authorization": "Bearer secret"},
+                headers={"authorization": "Bearer secret", "origin": "http://localhost:5173"},
                 client_host="10.0.0.5",
             ).allowed
         )
@@ -119,12 +131,26 @@ class AuthHelperTests(unittest.TestCase):
         )
         self.assertFalse(decision.allowed)
 
-    def test_missing_origin_is_allowed_for_non_browser_clients(self):
-        self.assertTrue(
+    def test_missing_or_null_origin_is_rejected_even_with_valid_token(self):
+        self.assertFalse(
             self.authorize(
                 auth_token="secret",
                 headers={"x-carvy-token": "secret"},
                 client_host="10.0.0.5",
+            ).allowed
+        )
+        self.assertFalse(
+            self.authorize(
+                auth_token="secret",
+                headers={"x-carvy-token": "secret", "origin": "null"},
+                allowed_origins=("null", "http://localhost:5173"),
+            ).allowed
+        )
+        self.assertFalse(
+            self.authorize(
+                auth_token="secret",
+                headers={"x-carvy-token": "secret", "origin": "file://"},
+                allowed_origins=("file://", "http://localhost:5173"),
             ).allowed
         )
 
@@ -155,18 +181,32 @@ class WebSocketAuthTests(unittest.TestCase):
 
     def test_ws_rejects_missing_token_before_accepting(self):
         with self.assertRaises(WebSocketDisconnect) as ctx:
-            with self.client.websocket_connect("/ws"):
+            with self.client.websocket_connect(
+                "/ws", headers={"origin": "http://testserver"}
+            ):
                 pass
         self.assertEqual(ctx.exception.code, 1008)
 
+    def test_ws_rejects_missing_or_null_origin_even_with_valid_token(self):
+        for headers in ({}, {"origin": "null"}, {"origin": "file://"}):
+            with self.assertRaises(WebSocketDisconnect) as ctx:
+                with self.client.websocket_connect("/ws?token=secret", headers=headers):
+                    pass
+            self.assertEqual(ctx.exception.code, 1008)
+
     def test_ws_accepts_a_valid_token(self):
-        with self.client.websocket_connect("/ws?token=secret") as ws:
+        with self.client.websocket_connect(
+            "/ws?token=secret", headers={"origin": "http://testserver"}
+        ) as ws:
             self.assertEqual(ws.receive_json()["type"], "settings")
             self.assertEqual(ws.receive_json()["type"], "extension_status")
 
     def test_extension_rejects_a_ws_token_when_extension_token_differs(self):
         with self.assertRaises(WebSocketDisconnect) as ctx:
-            with self.client.websocket_connect("/extension?token=secret"):
+            with self.client.websocket_connect(
+                "/extension?token=secret",
+                headers={"origin": "chrome-extension://abcdefghijklmnop"},
+            ):
                 pass
         self.assertEqual(ctx.exception.code, 1008)
 
@@ -175,23 +215,20 @@ class WebSocketAuthTests(unittest.TestCase):
             main.extension_manager, "handle_connection", new=AsyncMock()
         ):
             with self.client.websocket_connect(
-                "/extension?token=extension-secret"
+                "/extension?token=extension-secret",
+                headers={"origin": "http://testserver"},
             ) as ws:
                 self.assertTrue(ws)
 
     def test_extension_accepts_chrome_extension_origin(self):
-        settings = replace(
-            self.settings, allowed_origins=("chrome-extension://*",)
-        )
-        with patch.object(main, "_settings", settings):
-            with patch.object(
-                main.extension_manager, "handle_connection", new=AsyncMock()
-            ):
-                with self.client.websocket_connect(
-                    "/extension?token=extension-secret",
-                    headers={"origin": "chrome-extension://abcdefghijklmnop"},
-                ) as ws:
-                    self.assertTrue(ws)
+        with patch.object(
+            main.extension_manager, "handle_connection", new=AsyncMock()
+        ):
+            with self.client.websocket_connect(
+                "/extension?token=extension-secret",
+                headers={"origin": "chrome-extension://abcdefghijklmnop"},
+            ) as ws:
+                self.assertTrue(ws)
 
 
 if __name__ == "__main__":

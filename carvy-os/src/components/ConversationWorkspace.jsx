@@ -8,8 +8,10 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useCarvyBridge } from '../hooks/CarvyBridgeContext';
 import CarvyCore from './CarvyCore';
@@ -83,12 +85,17 @@ export default function ConversationWorkspace({ onNavigate }) {
   const {
     connectionState,
     status,
+    voiceState,
     messages,
     permissions,
     extensionConnected,
     authError,
     localNotice,
+    approvals = [],
     sendText,
+    startListening,
+    stopListening,
+    cancelListening,
     clearConversation,
     setLocalNotice,
     maxTextChars,
@@ -101,6 +108,7 @@ export default function ConversationWorkspace({ onNavigate }) {
 
   const connected = connectionState === 'connected';
   const thinking = status === 'thinking';
+  const listening = voiceState === 'listening';
   const connection = connectionMeta(authError ? 'unauthorized' : connectionState);
   const emptyCopy = EMPTY_COPY[authError ? 'unauthorized' : connectionState] ?? EMPTY_COPY.disconnected;
   const promptCount = messages.filter((message) => message.role === 'user').length;
@@ -192,7 +200,15 @@ export default function ConversationWorkspace({ onNavigate }) {
           </div>
           <div>
             <span>Agent state</span>
-            <strong>{thinking ? 'Thinking' : status === 'speaking' ? 'Speaking' : 'Standby'}</strong>
+            <strong>
+              {listening
+                ? 'Listening'
+                : thinking
+                  ? 'Thinking'
+                  : status === 'speaking'
+                    ? 'Speaking'
+                    : 'Standby'}
+            </strong>
           </div>
           <div>
             <span>Prompts</span>
@@ -229,6 +245,28 @@ export default function ConversationWorkspace({ onNavigate }) {
                 channel; reconnection is automatic.
               </p>
             </div>
+          </div>
+        ) : null}
+
+        {approvals.length ? (
+          <div
+            className="conversation-banner tone-warning is-approval"
+            role="alert"
+          >
+            <ShieldCheck size={16} aria-hidden="true" />
+            <div>
+              <strong>Approval required</strong>
+              <p>
+                {approvals[0].tool} is waiting for your decision
+                {approvals.length > 1
+                  ? ` (+${approvals.length - 1} more)`
+                  : ''}
+                .
+              </p>
+            </div>
+            <ActionButton onClick={() => onNavigate('mission-control')}>
+              Review in Mission Control
+            </ActionButton>
           </div>
         ) : null}
 
@@ -300,25 +338,65 @@ export default function ConversationWorkspace({ onNavigate }) {
             <div className="composer-actions">
               <button
                 type="button"
-                className="dock-icon-button"
-                aria-label="Voice capture arrives with the dedicated voice stage"
-                title="Voice capture arrives with the dedicated voice stage"
-                disabled
+                className={`dock-icon-button ${listening ? 'is-recording' : ''}`.trim()}
+                aria-label={
+                  listening
+                    ? 'Stop and send voice recording'
+                    : 'Record voice message'
+                }
+                title={
+                  listening
+                    ? 'Stop and send voice recording'
+                    : 'Record voice message'
+                }
+                onClick={() => {
+                  if (listening) {
+                    stopListening(false);
+                  } else {
+                    startListening();
+                  }
+                }}
+                disabled={!connected || thinking || authError}
               >
-                <Mic size={17} aria-hidden="true" />
+                {listening ? (
+                  <Square size={14} aria-hidden="true" />
+                ) : (
+                  <Mic size={17} aria-hidden="true" />
+                )}
               </button>
               <ActionButton
                 variant="primary"
                 type="submit"
                 className="composer-send"
                 aria-label="Transmit"
-                disabled={!connected || !draft.trim() || thinking}
+                disabled={!connected || !draft.trim() || thinking || listening}
               >
                 <Send size={15} aria-hidden="true" />
                 <span className="composer-send-label">Transmit</span>
               </ActionButton>
             </div>
           </div>
+
+          {listening ? (
+            <div className="voice-capture-bar" role="status">
+              <span className="voice-capture-dot" aria-hidden="true" />
+              <span>Recording voice… tap send to finish.</span>
+              <div className="voice-capture-actions">
+                <ActionButton
+                  variant="primary"
+                  type="button"
+                  onClick={() => stopListening(false)}
+                >
+                  <Square size={13} aria-hidden="true" />
+                  Send voice
+                </ActionButton>
+                <ActionButton type="button" onClick={cancelListening}>
+                  <X size={13} aria-hidden="true" />
+                  Cancel
+                </ActionButton>
+              </div>
+            </div>
+          ) : null}
 
           {localNotice ? (
             <div className="composer-notice" role="status">

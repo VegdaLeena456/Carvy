@@ -21,50 +21,86 @@ function useOnlineState() {
   return online;
 }
 
+function formatClock(epochSeconds) {
+  const num = Number(epochSeconds);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  const date = new Date(num * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 export default function ActivityRail({ onNavigate }) {
   const online = useOnlineState();
-  const { connectionState, missions, brainSignals } = useCarvyBridge();
+  const {
+    connectionState,
+    status,
+    authError,
+    extensionConnected,
+    permissions,
+    missions,
+    brainSignals,
+    endpoint,
+    tokenConfigured,
+  } = useCarvyBridge();
+
+  const connected = connectionState === 'connected';
   const latestSignal = brainSignals[brainSignals.length - 1] ?? null;
   const activeMission =
     missions.find((mission) => mission.status === 'running') ??
     missions.find((mission) => mission.status === 'pending') ??
     null;
-  const wsUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:8001/ws';
-  const tokenConfigured = (() => {
-    try {
-      return Boolean(
-        import.meta.env.VITE_CARVY_AUTH_TOKEN ||
-          localStorage.getItem('carvy_auth_token'),
-      );
-    } catch {
-      return Boolean(import.meta.env.VITE_CARVY_AUTH_TOKEN);
-    }
-  })();
+  const latestMission = activeMission ?? missions[0] ?? null;
+
+  const bridgeLabel = authError || connectionState === 'unauthorized'
+    ? 'Auth rejected'
+    : connected
+      ? status === 'thinking'
+        ? 'Live · Thinking'
+        : status === 'speaking'
+          ? 'Live · Speaking'
+          : 'Live'
+      : connectionState === 'connecting'
+        ? 'Connecting'
+        : 'Offline';
+
+  const enabledPermCount = permissions
+    ? ['contextEnabled', 'readWindowText', 'browserControl'].filter((k) =>
+        Boolean(permissions[k]),
+      ).length
+    : 0;
+
+  const activityTitle = activeMission
+    ? activeMission.objective || 'Active mission'
+    : latestSignal
+      ? `${latestSignal.region} · ${latestSignal.phase}`
+      : latestMission
+        ? latestMission.objective || `Mission ${latestMission.status}`
+        : connected
+          ? 'Bridge live · Awaiting events'
+          : 'Bridge offline';
+
+  const activityDetail = activeMission
+    ? `${activeMission.steps?.length ?? 0} tool step(s) in flight (${activeMission.status}).`
+    : latestSignal
+      ? `${latestSignal.summary}${latestSignal.receivedAt ? ` (${formatClock(latestSignal.receivedAt)})` : ''}`
+      : latestMission
+        ? `Last mission ${latestMission.status} with ${latestMission.steps?.length ?? 0} tool step(s)${latestMission.createdAt ? ` at ${formatClock(latestMission.createdAt)}` : ''}.`
+        : 'Real mission and neural events from carvy_backend appear here as they happen.';
 
   return (
     <aside className="activity-rail" aria-label="System activity">
       <Panel className="rail-panel rail-activity">
         <SectionLabel side={<Activity size={14} />}>Activity</SectionLabel>
-        <div className={`activity-empty ${latestSignal || activeMission ? 'has-data' : ''}`.trim()}>
+        <div
+          className={`activity-empty ${latestSignal || latestMission ? 'has-data' : ''}`.trim()}
+        >
           <span className="activity-scan" aria-hidden="true">
             <span />
             <span />
             <span />
           </span>
-          <strong>
-            {activeMission
-              ? activeMission.objective || 'Active mission'
-              : latestSignal
-                ? `${latestSignal.region} / ${latestSignal.phase}`
-                : 'No shared events'}
-          </strong>
-          <p>
-            {activeMission
-              ? `${activeMission.steps?.length ?? 0} steps recorded in the live mission registry.`
-              : latestSignal
-                ? latestSignal.summary
-                : 'Mission and brain telemetry will appear here when the backend publishes a real event. Nothing is fabricated.'}
-          </p>
+          <strong>{activityTitle}</strong>
+          <p>{activityDetail}</p>
         </div>
         <ActionButton
           className="rail-link"
@@ -79,8 +115,16 @@ export default function ActivityRail({ onNavigate }) {
         <SectionLabel side={<Radio size={14} />}>Environment</SectionLabel>
         <dl className="system-facts">
           <div>
-            <dt>Interface</dt>
-            <dd>carvy-os</dd>
+            <dt>Bridge</dt>
+            <dd className={connected ? 'fact-ok' : 'fact-warn'}>
+              {bridgeLabel}
+            </dd>
+          </div>
+          <div>
+            <dt>Extension</dt>
+            <dd className={extensionConnected ? 'fact-ok' : 'fact-warn'}>
+              {extensionConnected ? 'Connected' : 'Disconnected'}
+            </dd>
           </div>
           <div>
             <dt>Network</dt>
@@ -89,15 +133,19 @@ export default function ActivityRail({ onNavigate }) {
             </dd>
           </div>
           <div>
-            <dt>Bridge</dt>
-            <dd className={connectionState === 'connected' ? 'fact-ok' : 'fact-warn'}>
-              {connectionState === 'connected' ? 'Live' : 'Offline'}
+            <dt>Permissions</dt>
+            <dd className={enabledPermCount > 0 ? 'fact-ok' : 'fact-warn'}>
+              {permissions
+                ? `${enabledPermCount}/3 active`
+                : connected
+                  ? 'Loading'
+                  : 'Unavailable'}
             </dd>
           </div>
           <div>
             <dt>Endpoint</dt>
-            <dd className="fact-mono" title={wsUrl}>
-              {wsUrl.replace(/^wss?:\/\//, '')}
+            <dd className="fact-mono" title={endpoint}>
+              {endpoint.replace(/^wss?:\/\//, '')}
             </dd>
           </div>
           <div>
@@ -106,8 +154,7 @@ export default function ActivityRail({ onNavigate }) {
           </div>
         </dl>
         <p className="rail-note">
-          Environment values are read from Vite variables and the current
-          browser session only.
+          Live status from carvy_backend WebSocket, Chrome extension bridge, and saved permissions.
         </p>
       </Panel>
 
@@ -116,10 +163,11 @@ export default function ActivityRail({ onNavigate }) {
         <div className="security-line">
           <span className="security-indicator" aria-hidden="true" />
           <div>
-            <strong>Authorization is backend-owned</strong>
+            <strong>Backend-owned authorization</strong>
             <p>
-              This interface will display permission state and approvals; it will
-              never grant capabilities on its own.
+              {permissions
+                ? `Context: ${permissions.contextEnabled ? 'On' : 'Off'} · Window text: ${permissions.readWindowText ? 'On' : 'Off'} · Browser: ${permissions.browserControl ? 'On' : 'Off'}`
+                : 'Permissions and tool approvals are enforced exclusively by carvy_backend.'}
             </p>
           </div>
         </div>

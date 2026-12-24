@@ -101,6 +101,20 @@ def _brain_signal_for(
             "phase": "result",
             "summary": f"{step.tool} completed with {step.result_chars} result characters.",
         }
+    if change == "waiting_approval":
+        tool = snapshot.get("pendingApprovalTool") or "a tool"
+        return {
+            "region": "governance",
+            "phase": "approval",
+            "summary": f"Awaiting user approval for {tool}.",
+        }
+    if change == "resumed":
+        grants = int(snapshot.get("approvalGrants") or 0)
+        return {
+            "region": "governance",
+            "phase": "approval",
+            "summary": f"Approval resolved; mission resumed ({grants} granted).",
+        }
     if change == "completed":
         count = len(snapshot.get("steps") or [])
         return {

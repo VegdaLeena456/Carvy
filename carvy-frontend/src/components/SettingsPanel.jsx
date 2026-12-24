@@ -1,14 +1,63 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Code2, Eye, Globe, Plus, ShieldCheck, Terminal, X } from 'lucide-react';
+
+const FALLBACK_VOICES = [
+  { id: 'en-GB-RyanNeural', label: 'Ryan (British, male)' },
+];
 
 export default function SettingsPanel({
   permissions,
   onUpdatePermissions,
+  runtime,
+  onUpdateRuntime,
   contextPreview,
   onRequestPreview,
   onClose,
 }) {
   const [customInput, setCustomInput] = useState('');
+  const [runtimeDraft, setRuntimeDraft] = useState({
+    provider: 'auto',
+    openrouterModel: '',
+    ollamaModel: '',
+    voice: 'en-GB-RyanNeural',
+  });
+  const [runtimeNotice, setRuntimeNotice] = useState('');
+
+  useEffect(() => {
+    if (!runtime) return;
+    setRuntimeDraft({
+      provider: runtime.provider || 'auto',
+      openrouterModel: runtime.openrouterModel || '',
+      ollamaModel: runtime.ollamaModel || '',
+      voice: runtime.voice || 'en-GB-RyanNeural',
+    });
+  }, [
+    runtime?.provider,
+    runtime?.openrouterModel,
+    runtime?.ollamaModel,
+    runtime?.voice,
+  ]);
+
+  const handleRuntimeSubmit = (e) => {
+    e.preventDefault();
+    const ok = onUpdateRuntime?.({
+      provider: runtimeDraft.provider,
+      openrouterModel: runtimeDraft.openrouterModel,
+      ollamaModel: runtimeDraft.ollamaModel.trim(),
+      voice: runtimeDraft.voice,
+    });
+    setRuntimeNotice(
+      ok === false ? 'Bridge offline — settings were not saved.' : 'Settings sent.'
+    );
+  };
+
+  const openRouterModels = runtime?.openrouterModels || [];
+  const voices =
+    runtime?.voices && runtime.voices.length ? runtime.voices : FALLBACK_VOICES;
+  const activeLabel =
+    runtime?.activeProvider && runtime?.activeModel
+      ? `${runtime.activeProvider} · ${runtime.activeModel}`
+      : 'No request yet';
 
   const toggleRoot = (key) => {
     onUpdatePermissions({
@@ -66,6 +115,130 @@ export default function SettingsPanel({
       </div>
 
       <div className="settings-scroll">
+        <div className="setting-section-title">AI Provider, Model &amp; Voice</div>
+        <form className="setting-card runtime-form" onSubmit={handleRuntimeSubmit}>
+          <div className="runtime-active">
+            <span>Active model</span>
+            <strong title={runtime?.activeReason || ''}>{activeLabel}</strong>
+            {runtime?.activeFallback ? (
+              <small>
+                Fallback used{runtime.activeReason ? `: ${runtime.activeReason}` : ''}
+              </small>
+            ) : null}
+          </div>
+
+          <label className="setting-field">
+            <span className="setting-label">Provider</span>
+            <span className="setting-desc">
+              Auto follows the backend fallback order. OpenRouter falls back to
+              local Ollama if every OpenRouter model fails.
+            </span>
+            <select
+              className="settings-select"
+              value={runtimeDraft.provider}
+              onChange={(e) =>
+                setRuntimeDraft((prev) => ({ ...prev, provider: e.target.value }))
+              }
+            >
+              <option value="auto">Auto (fallback chain)</option>
+              <option value="openrouter">OpenRouter (cloud)</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </label>
+
+          <label className="setting-field">
+            <span className="setting-label">OpenRouter model</span>
+            <span className="setting-desc">
+              Pick one model to try first; other configured models remain as
+              automatic fallbacks.
+            </span>
+            <select
+              className="settings-select"
+              value={runtimeDraft.openrouterModel}
+              onChange={(e) =>
+                setRuntimeDraft((prev) => ({
+                  ...prev,
+                  openrouterModel: e.target.value,
+                }))
+              }
+            >
+              <option value="">Auto (try all models in order)</option>
+              {runtimeDraft.openrouterModel &&
+              !openRouterModels.includes(runtimeDraft.openrouterModel) ? (
+                <option value={runtimeDraft.openrouterModel}>
+                  {runtimeDraft.openrouterModel}
+                </option>
+              ) : null}
+              {openRouterModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {runtime && runtime.openrouterConfigured === false ? (
+            <div className="setting-desc runtime-warning">
+              OpenRouter is not configured. Add OPENROUTER_API_KEY to the
+              backend .env file.
+            </div>
+          ) : null}
+
+          <label className="setting-field">
+            <span className="setting-label">Local Ollama model</span>
+            <span className="setting-desc">
+              Leave blank to use the OLLAMA_MODEL value from the backend .env.
+            </span>
+            <input
+              type="text"
+              className="custom-app-input"
+              value={runtimeDraft.ollamaModel}
+              placeholder={runtime?.ollamaModelDefault || 'OLLAMA_MODEL'}
+              onChange={(e) =>
+                setRuntimeDraft((prev) => ({
+                  ...prev,
+                  ollamaModel: e.target.value,
+                }))
+              }
+            />
+          </label>
+
+          <label className="setting-field">
+            <span className="setting-label">Carvy voice</span>
+            <span className="setting-desc">
+              Select the spoken voice used for Carvy&apos;s text-to-speech
+              replies.
+            </span>
+            <select
+              className="settings-select"
+              value={runtimeDraft.voice}
+              onChange={(e) =>
+                setRuntimeDraft((prev) => ({ ...prev, voice: e.target.value }))
+              }
+            >
+              {voices.map((voice) => (
+                <option key={voice.id} value={voice.id}>
+                  {voice.label || voice.id}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="setting-actions">
+            <button
+              type="submit"
+              className="preview-btn"
+              disabled={!runtime}
+            >
+              Apply provider, model &amp; voice
+            </button>
+            {runtimeNotice ? (
+              <span className="runtime-notice">{runtimeNotice}</span>
+            ) : null}
+          </div>
+        </form>
+
+        <div className="setting-section-title">Context &amp; App Permissions</div>
         <div className="setting-card">
           <div className="setting-row">
             <div>

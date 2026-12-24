@@ -3,6 +3,12 @@
 from carvy.brain.executor import TaskExecutor
 from carvy.brain.intent import Intent, IntentKind, classify_intent
 from carvy.brain.planner import ValidationResult, build_task, validate_tool_call
+from carvy.brain.screen_observer import (
+    ScreenObservation,
+    ScreenObservationConfig,
+    ScreenObserver,
+    screen_observation_tool_specs,
+)
 from carvy.brain.task_state import (
     DEFAULT_MAX_TASK_STEPS,
     StepLimitExceeded,
@@ -22,6 +28,9 @@ __all__ = [
     "DefaultVerifier",
     "Intent",
     "IntentKind",
+    "ScreenObservation",
+    "ScreenObservationConfig",
+    "ScreenObserver",
     "StepLimitExceeded",
     "StepStatus",
     "TaskExecutor",
@@ -33,5 +42,6 @@ __all__ = [
     "Verifier",
     "build_task",
     "classify_intent",
+    "screen_observation_tool_specs",
     "validate_tool_call",
 ]

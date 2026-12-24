@@ -10,6 +10,7 @@ const STATUS_LABELS = {
 export default function StatusBar({
   status,
   connectionState,
+  runtime,
   compactMode,
   showSettings,
   onToggleSettings,
@@ -17,6 +18,10 @@ export default function StatusBar({
   onClearChat,
 }) {
   const isConnected = connectionState === 'connected';
+  const activeModelLabel =
+    runtime?.activeProvider && runtime?.activeModel
+      ? `${runtime.activeProvider} · ${runtime.activeModel}`
+      : '';
 
   return (
     <header className="status-bar drag-region">
@@ -36,6 +41,19 @@ export default function StatusBar({
           {isConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
           <span>{isConnected ? 'Live' : 'Demo'}</span>
         </span>
+
+        {activeModelLabel ? (
+          <span
+            className={`model-badge ${runtime.activeFallback ? 'is-fallback' : ''}`}
+            title={
+              runtime.activeReason
+                ? `Active model (fallback: ${runtime.activeReason})`
+                : 'Active AI provider and model'
+            }
+          >
+            {activeModelLabel}
+          </span>
+        ) : null}
 
         {!compactMode && (
           <span className="hotkey-chip" title="Toggle voice: Ctrl+Space or Alt+J | Stop: Esc">

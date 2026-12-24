@@ -58,6 +58,8 @@ def classify_intent(
     include_browser: bool = False,
     include_github: bool = False,
     include_notion: bool = False,
+    include_desktop_observe: bool = False,
+    include_desktop_control: bool = False,
 ) -> Intent:
     """Classify a request without side effects.
 
@@ -72,6 +74,7 @@ def classify_intent(
             ("browser", include_browser),
             ("github", include_github),
             ("notion", include_notion),
+            ("desktop", include_desktop_observe or include_desktop_control),
         )
         if enabled
     )

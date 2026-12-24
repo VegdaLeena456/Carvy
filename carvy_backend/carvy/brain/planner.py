@@ -25,6 +25,8 @@ def build_task(
     include_browser: bool = False,
     include_github: bool = False,
     include_notion: bool = False,
+    include_desktop_observe: bool = False,
+    include_desktop_control: bool = False,
     max_steps: int = DEFAULT_MAX_TASK_STEPS,
 ) -> tuple[TaskState, Intent]:
     intent = classify_intent(
@@ -33,6 +35,8 @@ def build_task(
         include_browser=include_browser,
         include_github=include_github,
         include_notion=include_notion,
+        include_desktop_observe=include_desktop_observe,
+        include_desktop_control=include_desktop_control,
     )
     task = TaskState(
         objective=(prompt or "").strip()[:MAX_OBJECTIVE_CHARS],
@@ -75,4 +79,52 @@ def validate_tool_call(
             "missing required argument(s): " + ", ".join(sorted(missing)),
         )
 
+    properties = parameters.get("properties") or {}
+    if isinstance(properties, dict):
+        for key, value in arguments.items():
+            schema = properties.get(key)
+            if not isinstance(schema, dict):
+                continue
+            expected_type = schema.get("type")
+            if expected_type and not _matches_json_type(value, str(expected_type)):
+                return ValidationResult(
+                    False,
+                    f"argument '{key}' must be of type {expected_type}",
+                )
+            enum_values = schema.get("enum")
+            if isinstance(enum_values, list) and value not in enum_values:
+                return ValidationResult(
+                    False,
+                    f"argument '{key}' must be one of {enum_values}",
+                )
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                minimum = schema.get("minimum")
+                maximum = schema.get("maximum")
+                if minimum is not None and value < minimum:
+                    return ValidationResult(
+                        False,
+                        f"argument '{key}' must be >= {minimum}",
+                    )
+                if maximum is not None and value > maximum:
+                    return ValidationResult(
+                        False,
+                        f"argument '{key}' must be <= {maximum}",
+                    )
+
     return ValidationResult(True)
+
+
+def _matches_json_type(value: Any, expected_type: str) -> bool:
+    if expected_type == "string":
+        return isinstance(value, str)
+    if expected_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if expected_type == "boolean":
+        return isinstance(value, bool)
+    if expected_type == "array":
+        return isinstance(value, list)
+    if expected_type == "object":
+        return isinstance(value, dict)
+    return True

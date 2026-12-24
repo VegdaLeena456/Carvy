@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import win32con
@@ -19,6 +20,8 @@ DEFAULT_PERMISSIONS: dict[str, Any] = {
     "contextEnabled": False,
     "readVisibleText": False,
     "browserControl": False,
+    "desktopControlEnabled": False,
+    "screenObservationEnabled": True,
     "apps": {
         "vscode": False,
         "browser": False,
@@ -61,10 +64,16 @@ def _normalize_permissions(data: Any) -> dict[str, Any]:
         return _default_permissions()
 
     apps = data.get("apps") if isinstance(data.get("apps"), dict) else {}
+    raw_screen_obs = data.get("screenObservationEnabled")
+    screen_obs_enabled = (
+        raw_screen_obs if isinstance(raw_screen_obs, bool) else True
+    )
     return {
         "contextEnabled": data.get("contextEnabled") is True,
         "readVisibleText": data.get("readVisibleText") is True,
         "browserControl": data.get("browserControl") is True,
+        "desktopControlEnabled": data.get("desktopControlEnabled") is True,
+        "screenObservationEnabled": screen_obs_enabled,
         "apps": {
             "vscode": apps.get("vscode") is True,
             "browser": apps.get("browser") is True,
@@ -369,6 +378,53 @@ def _extract_symbol_block(full_text: str, user_query: str, max_chars: int = 3500
     return "\n\n".join(blocks)
 
 
+_QUERY_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_][A-Za-z0-9_.-]*\.[A-Za-z0-9]{1,12})(?![A-Za-z0-9_.-])"
+)
+_QUERY_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
+_QUERY_FILE_STOPWORDS = {
+    "about", "active", "application", "browser", "can", "check", "chrome",
+    "code", "content", "current", "does", "editor", "file", "files", "for",
+    "from", "into", "later", "look", "message", "next", "notion", "open",
+    "page", "please", "project", "prompt", "read", "remember", "send",
+    "show", "task", "tell", "that", "the", "this", "use", "what", "window",
+    "with", "workspace", "write", "you",
+}
+
+
+def _extract_query_file_candidates(user_query: str) -> list[str]:
+    """Find filenames or bare file stems the user explicitly mentioned."""
+    query = user_query or ""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    for raw in _QUERY_FILENAME_RE.findall(query):
+        name = os.path.basename(raw.strip(".,;:!?()[]{}\"'"))
+        if "." not in name or len(name) > 120:
+            continue
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(name)
+
+    for raw in _QUERY_WORD_RE.findall(query):
+        key = raw.lower()
+        if key in _QUERY_FILE_STOPWORDS or "." in key:
+            continue
+        marker = f"stem:{key}"
+        if marker not in seen:
+            seen.add(marker)
+            candidates.append(marker)
+
+    return candidates[:8]
+
+
+def _candidate_matches(filename: str, candidate: str) -> bool:
+    if candidate.startswith("stem:"):
+        return os.path.splitext(filename)[0].lower() == candidate[5:]
+    return filename.lower() == candidate.lower()
+
+
 def _extract_candidate_filenames(parts: list[str]) -> list[str]:
     """Extract candidate filenames from title segments (supports VS Code and Antigravity IDE)."""
     ordered = [parts[0], parts[-1], *parts[1:-1]] if len(parts) > 1 else [parts[0]]
@@ -398,38 +454,44 @@ def _resolve_vscode_file(
     if not parts:
         return None
 
-    candidates = _extract_candidate_filenames(parts)
+    query_candidates = _extract_query_file_candidates(user_query)
+    title_candidates = _extract_candidate_filenames(parts)
+    candidates = query_candidates + [
+        name for name in title_candidates if name.lower() not in {c.lower() for c in query_candidates}
+    ]
     if not candidates:
         return None
 
-    search_roots = [PROJECT_ROOT, os.getcwd(), os.path.dirname(PROJECT_ROOT)]
-    seen_roots: set[str] = set()
+    project_root = Path(PROJECT_ROOT).resolve(strict=False)
+    if not project_root.is_dir():
+        return None
     skip_dirs = {"node_modules", ".git", "venv", ".venv", "__pycache__", "dist", "build", ".next"}
     folder_hints = {p.lower() for p in parts if p}
     fallback_match: str | None = None
     hint_match: str | None = None
 
     for candidate_name in candidates:
-        seen_roots: set[str] = set()
-        for root in search_roots:
-            norm = os.path.abspath(root)
-            if norm in seen_roots or not os.path.isdir(norm):
+        for dirpath, dirnames, filenames in os.walk(project_root):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            matched_name = next(
+                (name for name in filenames if _candidate_matches(name, candidate_name)),
+                None,
+            )
+            if matched_name is None:
                 continue
-            seen_roots.add(norm)
-
-            for dirpath, dirnames, filenames in os.walk(norm):
-                dirnames[:] = [d for d in dirnames if d not in skip_dirs]
-                if candidate_name in filenames:
-                    full_path = os.path.join(dirpath, candidate_name)
-                    if fallback_match is None:
-                        fallback_match = full_path
-                    path_parts = {p.lower() for p in full_path.split(os.sep)}
-                    if not folder_hints or (folder_hints & path_parts):
-                        hint_match = full_path
-                        break
-            if hint_match:
+            full_path = os.path.join(dirpath, matched_name)
+            try:
+                resolved_path = Path(full_path).resolve(strict=True)
+                resolved_path.relative_to(project_root)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if fallback_match is None:
+                fallback_match = str(resolved_path)
+            path_parts = {p.lower() for p in str(resolved_path).split(os.sep)}
+            if not folder_hints or (folder_hints & path_parts):
+                hint_match = str(resolved_path)
                 break
-        if hint_match or fallback_match:
+        if hint_match:
             break
 
     target_path = hint_match or fallback_match
@@ -508,6 +570,8 @@ def get_active_context(
             resolved = _resolve_vscode_file(title, user_query=user_query)
             if resolved:
                 active_file_path, active_file_content = resolved
+            else:
+                visible_text = _read_uia_text(hwnd)
         else:
             visible_text = _read_uia_text(hwnd)
 

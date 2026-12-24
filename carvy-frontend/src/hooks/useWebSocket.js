@@ -1,6 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:8001/ws';
+const SESSION_STORAGE_KEY = 'carvy_session_id';
+const DEFAULT_SHARED_SESSION_ID =
+  (import.meta.env.VITE_CARVY_SESSION_ID || '').trim() || 'carvy-desktop-shared';
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+function getSessionId() {
+  try {
+    const existing = (localStorage.getItem(SESSION_STORAGE_KEY) || '').trim();
+    if (SESSION_ID_RE.test(existing)) return existing;
+    const safe = SESSION_ID_RE.test(DEFAULT_SHARED_SESSION_ID)
+      ? DEFAULT_SHARED_SESSION_ID
+      : 'carvy-desktop-shared';
+    localStorage.setItem(SESSION_STORAGE_KEY, safe);
+    return safe;
+  } catch {
+    return DEFAULT_SHARED_SESSION_ID;
+  }
+}
 
 function getAuthToken() {
   try {
@@ -15,11 +33,12 @@ function getAuthToken() {
 }
 
 function buildWsUrl() {
-  const token = getAuthToken();
-  if (!token) return WS_URL;
   try {
     const url = new URL(WS_URL);
-    url.searchParams.set('token', token);
+    const token = getAuthToken();
+    const sessionId = getSessionId();
+    if (token) url.searchParams.set('token', token);
+    if (sessionId) url.searchParams.set('session_id', sessionId);
     return url.toString();
   } catch {
     return WS_URL;
@@ -63,7 +82,9 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
   const [status, setStatus] = useState('idle'); // idle | listening | thinking | speaking
   const [messages, setMessages] = useState([]);
   const [permissions, setPermissions] = useState(loadLocalPermissions);
+  const [runtime, setRuntime] = useState(null);
   const [contextPreview, setContextPreview] = useState(null);
+  const [approvals, setApprovals] = useState([]);
 
   const permissionsRef = useRef(permissions);
   useEffect(() => {
@@ -336,7 +357,7 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
                 setMessages((prev) => [
                   ...prev,
                   {
-                    id: `user-${Date.now()}`,
+                    id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                     role: 'user',
                     content: payload.text,
                     timestamp: new Date().toLocaleTimeString([], {
@@ -352,6 +373,30 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
                 appendToken(payload.content);
               }
               break;
+            case 'approval_request': {
+              if (!payload.requestId) break;
+              const requestId = String(payload.requestId);
+              setApprovals((prev) => [
+                ...prev.filter((item) => item.requestId !== requestId),
+                {
+                  requestId,
+                  tool: String(payload.tool || 'tool'),
+                  source: String(payload.source || 'local'),
+                  reason: String(payload.reason || ''),
+                  argumentKeys: Array.isArray(payload.argumentKeys)
+                    ? payload.argumentKeys.map((key) => String(key))
+                    : [],
+                  arguments:
+                    payload.arguments &&
+                    typeof payload.arguments === 'object' &&
+                    !Array.isArray(payload.arguments)
+                      ? payload.arguments
+                      : null,
+                  receivedAt: Date.now(),
+                },
+              ]);
+              break;
+            }
             case 'done': {
               if (ignoreStreamRef.current) {
                 ignoreStreamRef.current = false;
@@ -364,16 +409,42 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
                   appendToken(payload.text);
                 }
                 finishStream();
+                setStatus((prev) => (prev === 'speaking' ? prev : 'idle'));
                 if (!hadContent && !payload.text) {
                   appendErrorMessage(
                     'No response was received from the model. The AI endpoint may be offline, unreachable, or timed out.'
                   );
                 }
               }
+              setApprovals([]);
+              break;
+            }
+            case 'history_snapshot': {
+              const restored = Array.isArray(payload.messages)
+                ? payload.messages
+                    .filter(
+                      (m) =>
+                        (m?.role === 'user' || m?.role === 'assistant') &&
+                        typeof m.content === 'string'
+                    )
+                    .map((m, idx) => ({
+                      id: `history-${idx}-${Date.now()}`,
+                      role: m.role,
+                      content: m.content,
+                      timestamp: 'Earlier',
+                    }))
+                : [];
+              streamingMsgIdRef.current = null;
+              setMessages(restored);
+              setStatus('idle');
               break;
             }
             case 'history_cleared':
               ignoreStreamRef.current = false;
+              streamingMsgIdRef.current = null;
+              setApprovals([]);
+              setMessages([]);
+              setStatus('idle');
               break;
             case 'audio':
               if (payload.data && !ignoreStreamRef.current) {
@@ -390,6 +461,20 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
                   // ignore
                 }
               }
+              if (payload.runtime && typeof payload.runtime === 'object') {
+                setRuntime(payload.runtime);
+              }
+              break;
+            case 'provider_status':
+              if (payload.provider || payload.model) {
+                setRuntime((prev) => ({
+                  ...(prev || {}),
+                  activeProvider: String(payload.provider || ''),
+                  activeModel: String(payload.model || ''),
+                  activeFallback: Boolean(payload.fallback),
+                  activeReason: String(payload.reason || ''),
+                }));
+              }
               break;
             case 'context_preview':
               setContextPreview(payload.context || null);
@@ -402,6 +487,7 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
                 setStatus('idle');
                 appendErrorMessage(payload.message || 'An error occurred.');
               }
+              setApprovals([]);
               break;
             default:
               break;
@@ -422,6 +508,9 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
           wsRef.current = null;
         }
         if (isUnmountedRef.current) return;
+        finishStream();
+        setApprovals([]);
+        setStatus((prev) => (prev === 'speaking' ? prev : 'idle'));
         setConnectionState('disconnected');
         if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
         if (event.code === 1008) {
@@ -480,12 +569,12 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
       if (!trimmed) return;
 
       ignoreStreamRef.current = false;
-      cancelDemoResponse();
+      stopAudioPlayback();
 
       setMessages((prev) => [
         ...prev,
         {
-          id: `user-${Date.now()}`,
+          id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'user',
           content: trimmed,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -506,12 +595,12 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
         runDemoResponse(trimmed);
       }
     },
-    [cancelDemoResponse, runDemoResponse]
+    [stopAudioPlayback, runDemoResponse]
   );
 
   const sendAudio = useCallback((base64Audio, mimeType) => {
     ignoreStreamRef.current = false;
-    cancelDemoResponse();
+    stopAudioPlayback();
     streamingMsgIdRef.current = null;
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       setStatus('thinking');
@@ -526,7 +615,7 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
       setMessages((prev) => [
         ...prev,
         {
-          id: `user-${Date.now()}`,
+          id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'user',
           content: '🎤 [Voice clip captured in Demo Mode]',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -534,11 +623,18 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
       ]);
       runDemoResponse('Voice input');
     }
-  }, [cancelDemoResponse, runDemoResponse]);
+  }, [stopAudioPlayback, runDemoResponse]);
+
+  const cancelActiveTurn = useCallback(() => {
+    ignoreStreamRef.current = true;
+    finishStream();
+    stopAudioPlayback();
+  }, [finishStream, stopAudioPlayback]);
 
   const clearMessages = useCallback(() => {
     ignoreStreamRef.current = true;
     streamingMsgIdRef.current = null;
+    setApprovals([]);
     setMessages([]);
     stopAudioPlayback();
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -561,6 +657,27 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
     }
   }, []);
 
+  const updateRuntime = useCallback((patch) => {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return false;
+    }
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      appendErrorMessage(
+        'The bridge is offline. Provider, model and voice settings were not saved.'
+      );
+      return false;
+    }
+    try {
+      ws.send(JSON.stringify({ type: 'settings', runtime: patch }));
+    } catch {
+      appendErrorMessage('Failed to send the runtime settings update.');
+      return false;
+    }
+    setRuntime((prev) => ({ ...(prev || {}), ...patch }));
+    return true;
+  }, [appendErrorMessage]);
+
   const requestContextPreview = useCallback(() => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'preview_context' }));
@@ -572,6 +689,40 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
     }
   }, []);
 
+  const respondToApproval = useCallback(
+    (requestId, approved, reason = '') => {
+      const trimmedId = String(requestId || '').trim();
+      if (!trimmedId) return false;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        appendErrorMessage(
+          'The bridge is offline. The approval decision was not sent.'
+        );
+        return false;
+      }
+      const decision = approved === true;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'approval_response',
+            requestId: trimmedId,
+            approved: decision,
+            reason:
+              reason || (decision ? 'Approved by user.' : 'Rejected by user.'),
+          })
+        );
+      } catch {
+        appendErrorMessage('Failed to send the approval decision.');
+        return false;
+      }
+      setApprovals((prev) =>
+        prev.filter((item) => item.requestId !== trimmedId)
+      );
+      return true;
+    },
+    [appendErrorMessage]
+  );
+
   return {
     connectionState,
     status,
@@ -581,9 +732,14 @@ export function useWebSocket({ audioLevelRef, bandsRef }) {
     sendAudio,
     clearMessages,
     stopAudioPlayback,
+    cancelActiveTurn,
     permissions,
     updatePermissions,
+    runtime,
+    updateRuntime,
     contextPreview,
     requestContextPreview,
+    approvals,
+    respondToApproval,
   };
 }

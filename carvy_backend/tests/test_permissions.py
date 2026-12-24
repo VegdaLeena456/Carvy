@@ -92,6 +92,57 @@ class PermissionTests(unittest.TestCase):
     def test_saved_file_path_can_be_overridden_for_tests(self):
         self.assertIn("permissions", os.path.basename(context_reader.PERMISSIONS_FILE))
 
+    def test_query_mentioned_file_resolves_when_title_tab_is_not_a_filename(self):
+        project = Path(self.temp.name) / "carvy-workspace"
+        project.mkdir()
+        target = project / "UNIQUE_CONTEXT_GUIDE.md"
+        target.write_text("guide-marker", encoding="utf-8")
+        title = f"opencode - {project.name} - Visual Studio Code"
+
+        with patch.object(context_reader, "PROJECT_ROOT", str(project)):
+            resolved = context_reader._resolve_vscode_file(
+                title, "read UNIQUE_CONTEXT_GUIDE and remember it"
+            )
+
+        self.assertIsNotNone(resolved)
+        path, content = resolved
+        self.assertEqual(path, str(target.resolve()))
+        self.assertIn("guide-marker", content)
+
+    def test_out_of_workspace_file_is_not_resolved(self):
+        project = Path(self.temp.name) / "carvy-workspace"
+        project.mkdir()
+        outside = Path(self.temp.name) / "OUTSIDE_SECRET.txt"
+        outside.write_text("top-secret", encoding="utf-8")
+        title = f"OUTSIDE_SECRET.txt - {project.name} - Visual Studio Code"
+
+        with patch.object(context_reader, "PROJECT_ROOT", str(project)):
+            resolved = context_reader._resolve_vscode_file(
+                title, "read OUTSIDE_SECRET.txt"
+            )
+
+        self.assertIsNone(resolved)
+
+    def test_vscode_context_falls_back_to_visible_text_when_no_file_resolves(self):
+        perms = {
+            "contextEnabled": True,
+            "readVisibleText": True,
+            "browserControl": False,
+            "apps": {"vscode": True},
+        }
+        found = (123, "code.exe", "opencode - workspace - Visual Studio Code", "vscode")
+
+        with (
+            patch.object(context_reader, "_find_top_permitted_window", return_value=found),
+            patch.object(context_reader, "_resolve_vscode_file", return_value=None),
+            patch.object(context_reader, "_read_uia_text", return_value="visible-editor-text"),
+        ):
+            ctx = context_reader.get_active_context(perms, "read this")
+
+        self.assertTrue(ctx["permitted"])
+        self.assertEqual(ctx["activeFile"], "")
+        self.assertEqual(ctx["visibleText"], "visible-editor-text")
+
 
 if __name__ == "__main__":
     unittest.main()

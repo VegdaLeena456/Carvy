@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from carvy.skills import (
     DEFAULT_SKILL_CONTEXT_MAX_CHARS,
@@ -82,10 +83,12 @@ GITHUB_INTENT_RE = re.compile(
     r"github"
     r"|repo(?:sitory|sitories)?"
     r"|create\s+(?:a\s+)?repo"
-    r"|pull\s+request"
-    r"|(?:create|open|list|close|check)\s+(?:an?\s+|my\s+)?issues?"
+    r"|pull\s+request|\bprs?\b"
+    r"|(?:create|open|list|close|check|my)\s+(?:an?\s+|my\s+)?issues?"
     r"|push\s+to\s+(?:github|repo)"
-    r"|commit\s+(?:to\s+)?(?:github|repo)"
+    r"|commit(?:s)?\b"
+    r"|branches?\b"
+    r"|github\s+(?:account|profile|user|username|handle)"
     r")\b",
     re.IGNORECASE,
 )
@@ -98,6 +101,26 @@ NOTION_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+DESKTOP_OBSERVE_RE = re.compile(
+    r"\b("
+    r"(?:look|check|see|view|inspect|read|explain|describe|analy[sz]e|what(?:'s|\s+is))\s+(?:at\s+)?(?:on\s+)?(?:my|the)\s+screen"
+    r"|what\s+(?:is|am\s+i)\s+(?:looking\s+at|showing|on\s+(?:my|the)\s+screen)"
+    r"|(?:take|grab|capture)\s+(?:a\s+)?screenshot"
+    r"|find\s+(?:the\s+|a\s+)?(?:[a-z0-9_-]+\s+){0,3}(?:button|icon|menu|dialog|popup|modal|checkbox|radio|slider|textbox|input|field|window)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+DESKTOP_CONTROL_RE = re.compile(
+    r"\b("
+    r"(?:open|launch|start|switch\s+to|focus)\s+(?:this|the|my|a)?\s*(?:file|folder|directory|document|app|application|program|window|chrome|edge|firefox|notepad|explorer|terminal|calculator|settings)"
+    r"|(?:click|double[- ]click|right[- ]click|press|hit|type|drag|drop|scroll)\s+(?:on\s+|the\s+|at\s+)?(?:that|this|the|my|a)?\s*(?:button|icon|file|folder|window|dialog|key|shortcut|hotkey|screen|desktop|mouse)"
+    r"|(?:move|drag)\s+(?:the\s+)?(?:mouse|cursor|window)"
+    r"|(?:press|hit)\s+(?:the\s+)?(?:enter|escape|esc|tab|space|backspace|delete|ctrl|alt|shift|win|f\d{1,2})"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -106,6 +129,8 @@ class Plan:
     include_browser: bool = False
     include_github: bool = False
     include_notion: bool = False
+    desktop_observe: bool = False
+    desktop_control: bool = False
     force_browser: bool = False
     current_browser_requested: bool = False
     skills: tuple[Skill, ...] = ()
@@ -122,6 +147,7 @@ def build_plan(
     notion_token: str | None,
     skill_selector=default_skill_registry.select,
     skill_context_max_chars: int = DEFAULT_SKILL_CONTEXT_MAX_CHARS,
+    route_override: Any | None = None,
 ) -> Plan:
     """Build a side-effect-free plan for one user turn."""
     prompt = (prompt or "").strip()
@@ -144,6 +170,20 @@ def build_plan(
     wants_github = bool(GITHUB_INTENT_RE.search(prompt))
     wants_notion = bool(NOTION_INTENT_RE.search(prompt))
     wants_browser = force_browser or bool(BROWSER_INTENT_RE.search(prompt))
+    wants_desktop_observe = bool(DESKTOP_OBSERVE_RE.search(prompt))
+    wants_desktop_control = bool(DESKTOP_CONTROL_RE.search(prompt))
+    if wants_desktop_control:
+        wants_desktop_observe = True
+    if route_override is not None and not (
+        wants_github
+        or wants_notion
+        or wants_browser
+        or wants_desktop_observe
+        or wants_desktop_control
+    ):
+        wants_github = bool(getattr(route_override, "github", False))
+        wants_notion = bool(getattr(route_override, "notion", False))
+        wants_browser = bool(getattr(route_override, "browser", False))
     selected_skills = list(skill_selector(prompt))
 
     browser_skill_selected = bool(
@@ -154,14 +194,21 @@ def build_plan(
     # waste context. Browser tools are only added when the prompt clearly asks
     # for web/browser work.
     include_browser = wants_browser or (
-        browser_skill_selected and not (wants_notion or wants_github)
+        browser_skill_selected
+        and not (wants_notion or wants_github or wants_desktop_control)
     )
     if not include_browser:
         selected_skills = [
             skill for skill in selected_skills if skill.name not in BROWSER_SKILLS
         ]
 
-    use_tools = wants_github or wants_notion or include_browser
+    use_tools = (
+        wants_github
+        or wants_notion
+        or include_browser
+        or wants_desktop_observe
+        or wants_desktop_control
+    )
     if not use_tools:
         # Tool instructions in a plain-chat turn would tell the model to call
         # tools that are not exposed. Keep only chat-compatible skills.
@@ -191,6 +238,8 @@ def build_plan(
         include_browser=include_browser,
         include_github=wants_github,
         include_notion=wants_notion,
+        desktop_observe=wants_desktop_observe,
+        desktop_control=wants_desktop_control,
         force_browser=force_browser,
         current_browser_requested=current_browser_requested,
         skills=tuple(selected_skills),

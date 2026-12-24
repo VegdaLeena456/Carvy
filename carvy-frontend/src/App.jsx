@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Send } from 'lucide-react';
+import ApprovalPrompt from './components/ApprovalPrompt';
 import VoiceOrb from './components/VoiceOrb';
 import StatusBar from './components/StatusBar';
 import ChatWindow from './components/ChatWindow';
@@ -20,10 +21,15 @@ export default function App() {
     sendAudio,
     clearMessages,
     stopAudioPlayback,
+    cancelActiveTurn,
     permissions,
     updatePermissions,
+    runtime,
+    updateRuntime,
     contextPreview,
     requestContextPreview,
+    approvals,
+    respondToApproval,
   } = useWebSocket({ audioLevelRef, bandsRef });
 
   const [inputText, setInputText] = useState('');
@@ -131,9 +137,9 @@ export default function App() {
       setIsRecording(false);
       stopMicAnalyser();
     }
-    stopAudioPlayback();
+    cancelActiveTurn();
     setStatus('idle');
-  }, [isRecording, stopMicAnalyser, stopAudioPlayback, setStatus]);
+  }, [isRecording, stopMicAnalyser, cancelActiveTurn, setStatus]);
 
   const startRecording = useCallback(async () => {
     try {
@@ -245,13 +251,23 @@ export default function App() {
   }, [toggleRecording]);
 
   useEffect(() => {
+    const globalHotkeys = new Set(window.carvyOverlay?.getRegisteredHotkeys?.() || []);
+
     const handleKeyDown = (e) => {
-      // Ctrl+Space (or Cmd+Space) or Alt+J toggles voice ON/OFF
-      if (((e.ctrlKey || e.metaKey) && e.code === 'Space') || (e.altKey && e.key.toLowerCase() === 'j')) {
+      const isCtrlSpace = (e.ctrlKey || e.metaKey) && e.code === 'Space';
+      const isAltJ = e.altKey && e.key.toLowerCase() === 'j';
+
+      if (isCtrlSpace) {
+        if (globalHotkeys.has('CommandOrControl+Space')) return;
+        e.preventDefault();
+        toggleRecording();
+      } else if (isAltJ) {
+        if (globalHotkeys.has('Alt+J')) return;
         e.preventDefault();
         toggleRecording();
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        setShowSettings(false);
         stopAll();
       }
     };
@@ -294,13 +310,15 @@ export default function App() {
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
 
   const orbCaptionTitle =
-    status === 'listening'
-      ? 'Listening...'
-      : status === 'thinking'
-        ? 'Thinking...'
-        : status === 'speaking'
-          ? 'Speaking...'
-          : 'Tap orb or press Ctrl+Space';
+    approvals.length
+      ? 'Approval required'
+      : status === 'listening'
+        ? 'Listening...'
+        : status === 'thinking'
+          ? 'Thinking...'
+          : status === 'speaking'
+            ? 'Speaking...'
+            : 'Tap orb or press Ctrl+Space';
 
   // Compact mode shows the latest exchange beside the orb: the user's line
   // first, then Carvy's streaming/final answer.
@@ -378,6 +396,7 @@ export default function App() {
           <StatusBar
             status={status}
             connectionState={connectionState}
+            runtime={runtime}
             compactMode={compactMode}
             showSettings={showSettings}
             onToggleSettings={() => setShowSettings((prev) => !prev)}
@@ -408,12 +427,21 @@ export default function App() {
                 audioLevelRef={audioLevelRef}
                 bandsRef={bandsRef}
                 onClick={handleOrbClick}
-                size={compactMode ? 175 : 210}
+                size={compactMode ? 195 : 210}
               />
             </div>
 
             {compactMode ? (
-              <div className="compact-side no-drag">
+              <div
+                className={`compact-side no-drag ${approvals.length ? 'has-approval' : ''}`.trim()}
+              >
+                {approvals.length ? (
+                  <ApprovalPrompt
+                    approvals={approvals}
+                    onRespond={respondToApproval}
+                    compact
+                  />
+                ) : null}
                 {showCompactConversation ? (
                   <div
                     ref={streamBoxRef}
@@ -480,12 +508,20 @@ export default function App() {
                 <SettingsPanel
                   permissions={permissions}
                   onUpdatePermissions={updatePermissions}
+                  runtime={runtime}
+                  onUpdateRuntime={updateRuntime}
                   contextPreview={contextPreview}
                   onRequestPreview={requestContextPreview}
                   onClose={() => setShowSettings(false)}
                 />
               ) : (
-                <ChatWindow messages={messages} status={status} onQuickPrompt={sendText} />
+                <ChatWindow
+                  messages={messages}
+                  status={status}
+                  onQuickPrompt={sendText}
+                  approvals={approvals}
+                  onRespondApproval={respondToApproval}
+                />
               )}
             </section>
           )}

@@ -115,6 +115,64 @@ def _normalise_tool_calls(message: Any) -> list[ToolCall]:
     return calls
 
 
+def _extract_data_url_base64(url: str) -> str | None:
+    """Return raw base64 payload from a ``data:...;base64,<data>`` URL."""
+    cleaned = url.strip()
+    if not cleaned.lower().startswith("data:"):
+        return None
+    header, sep, data = cleaned.partition(",")
+    if not sep or ";base64" not in header.lower():
+        return None
+    payload = data.strip()
+    return payload or None
+
+
+def prepare_ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert OpenAI-style multimodal list content into Ollama ``images`` format.
+
+    Text-only messages (where ``content`` is already a string) are returned
+    untouched to preserve backwards compatibility.
+    """
+    prepared: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            prepared.append(message)
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            prepared.append(message)
+            continue
+
+        text_parts: list[str] = []
+        extracted_images: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                if item:
+                    text_parts.append(item)
+            elif isinstance(item, dict):
+                part_type = item.get("type")
+                if part_type == "image_url":
+                    image_url = item.get("image_url")
+                    if isinstance(image_url, dict) and isinstance(
+                        image_url.get("url"), str
+                    ):
+                        b64 = _extract_data_url_base64(image_url["url"])
+                        if b64:
+                            extracted_images.append(b64)
+                elif isinstance(item.get("text"), str) and item["text"]:
+                    text_parts.append(item["text"])
+
+        cleaned = dict(message)
+        cleaned["content"] = "\n".join(text_parts)
+        if extracted_images:
+            existing = message.get("images")
+            combined = list(existing) if isinstance(existing, list) else []
+            combined.extend(extracted_images)
+            cleaned["images"] = combined
+        prepared.append(cleaned)
+    return prepared
+
+
 class OllamaProvider(LLMProvider):
     def __init__(
         self,
@@ -148,7 +206,7 @@ class OllamaProvider(LLMProvider):
     ) -> LLMResponse:
         kwargs: dict[str, Any] = {
             "model": self.settings.model,
-            "messages": messages,
+            "messages": prepare_ollama_messages(messages),
             "options": self._options(options),
         }
         if tools:
@@ -184,7 +242,7 @@ class OllamaProvider(LLMProvider):
     ) -> str:
         kwargs: dict[str, Any] = {
             "model": self.settings.model,
-            "messages": messages,
+            "messages": prepare_ollama_messages(messages),
             "stream": True,
             "options": self._options(options),
         }

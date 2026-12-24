@@ -16,9 +16,15 @@ import edge_tts
 from browser_extension import extension_manager
 from carvy.brain.executor import TaskExecutor
 from carvy.brain.planner import build_task as build_task_state
+from carvy.brain.screen_observer import (
+    ScreenObserver,
+    screen_observation_tool_specs,
+)
 from carvy.brain.task_state import TaskState
-from carvy.core import audit
+from carvy.core import audit, events, runtime
+from carvy.core.approval import ApprovalService
 from carvy.core.assistant import Assistant
+from carvy.core.commands import parse_switch_command
 from carvy.core.config import AppSettings, get_settings
 from carvy.core.context import build_context
 from carvy.core.conversation import DEFAULT_SYSTEM_PROMPT, Conversation
@@ -36,14 +42,17 @@ from carvy.llm.errors import (
     is_context_error as _is_context_error,
     is_offline_error as _is_offline_error,
 )
-from carvy.llm.ollama import OllamaProvider
+from carvy.llm.jev import JevDecisionClient
+from carvy.llm.router import ProviderRouter, build_provider_router
 from carvy.tools.base import ToolRegistry
+from carvy.tools.desktop import desktop_tool_specs
 from carvy.tools.extension import (
     EXTENSION_ACTIONS as _EXTENSION_ACTIONS,
     EXTENSION_TOOL_SPECS as _EXTENSION_TOOL_SPECS,
     call_extension_tool as _call_extension_tool,
     extension_tool_specs,
 )
+from carvy.tools.github_self import github_self_tool_specs
 from carvy.tools.mcp import (
     get_browser_mcp,
     github_server_spec,
@@ -65,6 +74,7 @@ from carvy.tools.notion import (
     normalize_notion_arguments as _normalize_notion_arguments,
     verification_hint as _notion_verification_hint,
 )
+from desktop_agent_bridge import desktop_agent_manager
 
 # Windows consoles often default to cp1252, which cannot encode characters such
 # as the arrow glyphs printed below and would crash the backend at import time.
@@ -125,7 +135,13 @@ def trim_history(max_messages=12):
 
 _whisper_model: WhisperModel | None = None
 _whisper_lock = threading.Lock()
-_provider: OllamaProvider | None = None
+_provider: ProviderRouter | None = None
+_screen_observer: ScreenObserver = ScreenObserver(desktop_agent_manager)
+
+
+def get_screen_observer() -> ScreenObserver:
+    """Return the process-wide screen observer bound to the Desktop Agent."""
+    return _screen_observer
 
 
 def get_whisper() -> WhisperModel:
@@ -140,12 +156,36 @@ def get_whisper() -> WhisperModel:
     return _whisper_model
 
 
-def get_provider() -> OllamaProvider:
-    """Return the process-wide provider (clients are per event loop inside)."""
+def _on_provider_active(
+    provider: str, model: str, fallback: bool, reason: str
+) -> None:
+    runtime.set_active_provider(
+        provider, model, fallback=fallback, reason=reason
+    )
+    telemetry_hub.publish(
+        events.provider_status(
+            provider, model, fallback=fallback, reason=reason
+        )
+    )
+
+
+def get_provider() -> ProviderRouter:
+    """Return the process-wide fallback router (rebuilt after settings changes)."""
     global _provider
     if _provider is None:
-        _provider = OllamaProvider(_settings.llm)
+        _provider = build_provider_router(
+            _settings,
+            runtime.get_preferences(),
+            on_active=_on_provider_active,
+        )
     return _provider
+
+
+def reset_provider() -> None:
+    """Drop the cached router so new provider/model preferences take effect."""
+    global _provider
+    _provider = None
+    runtime.clear_active_provider()
 
 # ====================== TTS CONNECTION ======================
 
@@ -275,7 +315,7 @@ async def generate_speech(text: str) -> str | None:
         temp_path = f.name
 
     try:
-        communicate = edge_tts.Communicate(text, VOICE)
+        communicate = edge_tts.Communicate(text, runtime.get_effective_voice())
         await communicate.save(temp_path)
         return temp_path
     except Exception as e:
@@ -537,6 +577,22 @@ def _browser_control_enabled() -> bool:
         return False
 
 
+def _desktop_control_enabled() -> bool:
+    """Desktop control tools stay off unless permissions explicitly allow them."""
+    try:
+        return load_permissions().get("desktopControlEnabled") is True
+    except Exception:
+        return False
+
+
+def _screen_observation_enabled() -> bool:
+    """Screen observation stays on unless permissions explicitly disable it."""
+    try:
+        return load_permissions().get("screenObservationEnabled") is not False
+    except Exception:
+        return True
+
+
 def _audit_tool_call(
     name: str, arguments: dict, source: str
 ) -> None:
@@ -568,23 +624,55 @@ async def ask_with_tools(
     conversation: Conversation | None = None,
     context_max_chars: int | None = None,
     task: TaskState | None = None,
+    approval_service: ApprovalService | None = None,
+    force_screen_observation: bool = False,
 ) -> str:
     """Tool path: expose only the requested tools, then run the shared loop."""
     if include_browser and not _browser_control_enabled():
         include_browser = False
 
     server_specs = []
+    github_token = ""
     if include_github:
-        token = os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN")
-        if token:
-            server_specs.append(github_server_spec(token))
+        github_token = (os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN") or "").strip()
+        if github_token:
+            server_specs.append(github_server_spec(github_token))
     if include_notion:
         token = os.getenv("NOTION_TOKEN") or os.getenv("NOTION_API_KEY")
         if token:
             server_specs.append(notion_server_spec(token))
 
     async with AsyncExitStack() as stack:
-        registry = ToolRegistry(audit_callback=_audit_tool_call)
+        def _on_approval(
+            phase: str, tool_name: str, approved: bool | None = None
+        ) -> None:
+            if task is None:
+                return
+            if phase == "requested":
+                task.await_approval(tool_name)
+            else:
+                task.resume(approved)
+
+        registry = ToolRegistry(
+            audit_callback=_audit_tool_call,
+            approval_service=approval_service,
+            approval_observer=_on_approval if task is not None else None,
+        )
+        observer = get_screen_observer()
+        screen_obs_enabled = _screen_observation_enabled()
+        if desktop_agent_manager.connected:
+            if screen_obs_enabled:
+                registry.extend(screen_observation_tool_specs(observer))
+            if (
+                _desktop_control_enabled()
+                and not desktop_agent_manager.paused
+                and not desktop_agent_manager.emergency_stopped
+            ):
+                registry.extend(
+                    desktop_tool_specs(desktop_agent_manager, observer)
+                )
+        if github_token:
+            registry.extend(github_self_tool_specs(github_token))
 
         use_extension = bool(include_browser and extension_manager.connected)
         if use_extension:
@@ -635,17 +723,97 @@ async def ask_with_tools(
         if extra_context and messages:
             messages[0]["content"] = messages[0]["content"] + "\n\n" + extra_context
 
-        executor = TaskExecutor(registry, task) if task is not None else None
-        return await run_tool_loop(
-            get_provider(),
-            registry,
-            messages,
-            on_text,
-            max_tool_result_chars=TOOL_RESULT_MAX_CHARS,
-            result_hint=_notion_verification_hint,
-            executor=executor,
-        )
+        if desktop_agent_manager.connected and screen_obs_enabled:
+            observation = await observer.get_observation(
+                force=force_screen_observation,
+                reason="desktop_observe" if force_screen_observation else "tool_turn",
+            )
+            if observation is not None:
+                messages = observer.build_transient_messages(messages, observation)
 
+        executor = TaskExecutor(registry, task) if task is not None else None
+        try:
+            return await run_tool_loop(
+                get_provider(),
+                registry,
+                messages,
+                on_text,
+                max_tool_result_chars=TOOL_RESULT_MAX_CHARS,
+                result_hint=_notion_verification_hint,
+                executor=executor,
+            )
+        except asyncio.CancelledError:
+            if task is not None:
+                task.cancel("Cancelled")
+            raise
+
+
+
+def _broadcast_runtime_settings() -> None:
+    try:
+        permissions = load_permissions()
+    except Exception:
+        permissions = {}
+    telemetry_hub.publish(
+        events.settings(
+            permissions, runtime=runtime.runtime_payload(_settings)
+        )
+    )
+
+
+def _handle_switch_command(prompt: str) -> str | None:
+    """Apply explicit 'switch to local/openrouter/model' commands inline."""
+    command = parse_switch_command(
+        prompt, openrouter_models=_settings.llm.openrouter_models
+    )
+    if command is None:
+        return None
+
+    if command.provider == runtime.PROVIDER_OPENROUTER:
+        if not _settings.llm.openrouter_api_key:
+            return (
+                "OpenRouter is not configured. Add OPENROUTER_API_KEY to the "
+                "backend .env file, then try again."
+            )
+        if not (_settings.llm.openrouter_models or command.model):
+            return "No OpenRouter models are configured in OPENROUTER_MODELS."
+
+    patch: dict[str, str] = {}
+    if command.provider == runtime.PROVIDER_AUTO:
+        patch["provider"] = runtime.PROVIDER_AUTO
+    elif command.provider == runtime.PROVIDER_OPENROUTER:
+        patch["provider"] = runtime.PROVIDER_OPENROUTER
+        if command.model:
+            patch["openrouterModel"] = command.model
+    elif command.provider == runtime.PROVIDER_OLLAMA:
+        patch["provider"] = runtime.PROVIDER_OLLAMA
+        if command.model:
+            patch["ollamaModel"] = command.model
+
+    try:
+        updated = runtime.update_preferences(patch)
+    except ValueError as exc:
+        return f"Could not switch provider: {exc}"
+
+    reset_provider()
+    _broadcast_runtime_settings()
+
+    if updated.provider == runtime.PROVIDER_AUTO:
+        order = " -> ".join(_settings.llm.provider_order)
+        return f"Provider mode set to automatic fallback ({order})."
+    if updated.provider == runtime.PROVIDER_OPENROUTER:
+        if command.model:
+            return (
+                f"Switched to OpenRouter using model {command.model}. "
+                "Other OpenRouter models and local Ollama remain as fallback."
+            )
+        models = ", ".join(_settings.llm.openrouter_models)
+        return (
+            "Switched to OpenRouter. Model order: "
+            f"{models} (then local Ollama fallback)."
+        )
+    local_model = updated.ollama_model or _settings.llm.model
+    return f"Switched to local Ollama using model {local_model}."
 
 
 async def ask_ollama_with_tools(
@@ -653,9 +821,27 @@ async def ask_ollama_with_tools(
     on_text,
     desktop_context: str | None = None,
     conversation: Conversation | None = None,
+    approval_service: ApprovalService | None = None,
 ) -> str:
     """Main brain: plan the turn, then use plain chat or the tool path."""
     conv = conversation or _default_conversation
+
+    switch_reply = _handle_switch_command(prompt)
+    if switch_reply is not None:
+        on_text(switch_reply)
+        return switch_reply
+
+    route_override = None
+    if _settings.jev_api_key:
+        try:
+            jev = JevDecisionClient(
+                _settings.jev_api_key,
+                base_url=_settings.jev_base_url,
+                timeout_seconds=_settings.jev_timeout,
+            )
+            route_override = await jev.classify_route(prompt)
+        except Exception:
+            route_override = None
 
     plan = build_plan(
         prompt,
@@ -664,6 +850,7 @@ async def ask_ollama_with_tools(
         github_token=os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN"),
         notion_token=os.getenv("NOTION_TOKEN") or os.getenv("NOTION_API_KEY"),
         skill_context_max_chars=_settings.skill_context_max_chars,
+        route_override=route_override,
     )
 
     if plan.early_message:
@@ -671,6 +858,31 @@ async def ask_ollama_with_tools(
         return plan.early_message
     if not plan.prompt:
         return ""
+
+    if plan.desktop_observe and not (
+        plan.include_browser or plan.include_github or plan.include_notion
+    ):
+        if not _screen_observation_enabled():
+            msg = (
+                "Screen observation is turned off in Settings. "
+                "Please enable screen sharing or screen observation to let me see your screen."
+            )
+            on_text(msg)
+            return msg
+        if not desktop_agent_manager.connected:
+            msg = (
+                "The Desktop Agent is not connected right now, so I cannot see your screen. "
+                "Please connect the Desktop Agent and enable screen sharing, then try again."
+            )
+            on_text(msg)
+            return msg
+        if desktop_agent_manager.emergency_stopped:
+            msg = (
+                "Desktop observation is stopped because emergency stop is active. "
+                "Resume the Desktop Agent when you are ready."
+            )
+            on_text(msg)
+            return msg
 
     if plan.skills:
         print("-> Selected skills:", [skill.name for skill in plan.skills])
@@ -685,6 +897,8 @@ async def ask_ollama_with_tools(
                 include_browser=plan.include_browser,
                 include_github=plan.include_github,
                 include_notion=plan.include_notion,
+                include_desktop_observe=plan.desktop_observe,
+                include_desktop_control=plan.desktop_control,
             )
             telemetry_hub.track(
                 mission_task,
@@ -702,6 +916,8 @@ async def ask_ollama_with_tools(
                 conversation=conv,
                 context_max_chars=_settings.context_max_chars,
                 task=mission_task,
+                approval_service=approval_service,
+                force_screen_observation=plan.desktop_observe,
             )
             if (reply or "").strip():
                 conv.add_assistant(reply)
@@ -721,9 +937,47 @@ async def ask_ollama_with_tools(
                 desktop_context,
                 max_chars=_settings.context_max_chars,
             )
-            reply = await Assistant(get_provider(), conv).respond(
-                plan.prompt, on_text=on_text, extra_context=plain_context
+            observer = get_screen_observer()
+            observation = (
+                await observer.get_observation(
+                    force=plan.desktop_observe,
+                    reason="desktop_observe" if plan.desktop_observe else "chat_turn",
+                )
+                if desktop_agent_manager.connected and _screen_observation_enabled()
+                else None
             )
+            if observation is not None:
+                conv.add_user(plan.prompt)
+                chat_messages = conv.snapshot()
+                if plain_context:
+                    if chat_messages and chat_messages[0].get("role") == "system":
+                        chat_messages[0]["content"] = (
+                            str(chat_messages[0].get("content", ""))
+                            + "\n\n"
+                            + plain_context
+                        )
+                    else:
+                        chat_messages.insert(
+                            0, {"role": "system", "content": plain_context}
+                        )
+                transient_messages = observer.build_transient_messages(
+                    chat_messages, observation
+                )
+                reply = (
+                    await get_provider().stream(
+                        transient_messages, on_text=on_text
+                    )
+                    or ""
+                )
+                if reply.strip():
+                    conv.add_assistant(reply)
+                    conv.trim()
+                else:
+                    conv.remove_last("user")
+            else:
+                reply = await Assistant(get_provider(), conv).respond(
+                    plan.prompt, on_text=on_text, extra_context=plain_context
+                )
             if (reply or "").strip():
                 telemetry_hub.signal(
                     "memory",
@@ -755,8 +1009,8 @@ async def ask_ollama_with_tools(
             )
         if _is_offline_error(exc):
             message = (
-                "The AI model endpoint is offline or unreachable (ngrok tunnel). "
-                "Please restart/refresh the Ollama tunnel set in OLLAMA_HOST and try again."
+                "All configured AI providers are offline or unreachable. "
+                "Check the OpenRouter connection and the local Ollama host in OLLAMA_HOST."
             )
         elif _is_context_error(exc):
             message = (

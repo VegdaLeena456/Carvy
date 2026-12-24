@@ -18,11 +18,13 @@
 }
 
 .os-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .workspace {
@@ -31,7 +33,8 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 2px 2px 24px;
+  padding: 2px 6px 108px;
+  scroll-padding-bottom: 108px;
 }
 
 /* Sidebar */
@@ -137,7 +140,7 @@
   margin-top: 4px;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -164,7 +167,7 @@
   padding: 0 10px 7px;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.18em;
   text-transform: uppercase;
@@ -294,7 +297,7 @@
 
 .sidebar-status strong {
   color: var(--text-secondary);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -303,7 +306,7 @@
   margin-top: 2px;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -312,7 +315,7 @@
   margin-top: 9px;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   text-align: center;
 }
@@ -406,7 +409,7 @@
   overflow: hidden;
   color: var(--text-faint);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -437,14 +440,14 @@
   gap: 7px;
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.07em;
   white-space: nowrap;
 }
 
 .system-clock span {
   color: var(--text-faint);
-  font-size: 8px;
+  font-size: 11px;
   text-transform: uppercase;
 }
 
@@ -481,7 +484,7 @@
   padding: 3px 5px;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 11px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: rgba(2, 7, 14, 0.65);
@@ -719,7 +722,7 @@
   }
 
   .workspace {
-    padding-bottom: 14px;
+    padding-bottom: 108px;
   }
 }
 

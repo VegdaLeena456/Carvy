@@ -38,10 +38,12 @@ def is_loopback_host(host: str | None) -> bool:
 
 def origin_is_allowed(origin: str | None, allowed_origins: Sequence[str]) -> bool:
     value = _clean(origin).rstrip("/")
-    if not value:
-        return True
+    if not value or value.lower() in {"null", "file://"}:
+        return False
     for allowed in allowed_origins:
         candidate = _clean(allowed)
+        if not candidate or candidate.lower() in {"null", "file://"}:
+            continue
         if candidate == "*":
             return True
         if candidate.endswith("*") and value.startswith(candidate[:-1]):
@@ -80,10 +82,12 @@ def authorize_connection(
     client_host: str | None,
     auth_token: str,
     allowed_origins: Sequence[str],
+    allow_missing_origin: bool = False,
 ) -> AuthDecision:
     origin = headers.get("origin")
-    if not origin_is_allowed(origin, allowed_origins):
-        return AuthDecision(False, "Origin is not allowed.")
+    if not (allow_missing_origin and not _clean(origin)):
+        if not origin_is_allowed(origin, allowed_origins):
+            return AuthDecision(False, "Origin is not allowed.")
 
     expected = _clean(auth_token)
     if expected:

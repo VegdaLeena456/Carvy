@@ -16,6 +16,7 @@ TaskObserver = Callable[["TaskState", str, "TaskStep | None"], None]
 class TaskStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -55,6 +56,9 @@ class TaskState:
     max_steps: int = DEFAULT_MAX_TASK_STEPS
     status: TaskStatus = TaskStatus.PENDING
     steps: list[TaskStep] = field(default_factory=list)
+    approval_requests: int = 0
+    approval_grants: int = 0
+    pending_approval_tool: str | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     observer: TaskObserver | None = field(
@@ -74,6 +78,27 @@ class TaskState:
         if self.status is TaskStatus.PENDING:
             self.status = TaskStatus.RUNNING
             self._notify("started")
+
+    def await_approval(self, tool_name: str) -> None:
+        if self.status in {
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+        }:
+            return
+        self.pending_approval_tool = str(tool_name)
+        self.approval_requests += 1
+        self.status = TaskStatus.WAITING_FOR_APPROVAL
+        self._notify("waiting_approval")
+
+    def resume(self, approved: bool | None = None) -> None:
+        if self.status is not TaskStatus.WAITING_FOR_APPROVAL:
+            return
+        self.pending_approval_tool = None
+        if approved is True:
+            self.approval_grants += 1
+        self.status = TaskStatus.RUNNING
+        self._notify("resumed")
 
     def start_step(self, tool: str, arguments: dict[str, Any]) -> TaskStep:
         if len(self.steps) >= self.max_steps:
@@ -110,6 +135,7 @@ class TaskState:
     def complete(self) -> None:
         if self.status in {TaskStatus.FAILED, TaskStatus.CANCELLED}:
             return
+        self.pending_approval_tool = None
         self.status = TaskStatus.COMPLETED
         self.finished_at = time.time()
         self._notify("completed")
@@ -117,6 +143,7 @@ class TaskState:
     def fail(self, reason: str) -> None:
         if self.status is TaskStatus.CANCELLED:
             return
+        self.pending_approval_tool = None
         self.status = TaskStatus.FAILED
         self.finished_at = time.time()
         failure = TaskStep(
@@ -133,6 +160,7 @@ class TaskState:
     def cancel(self, reason: str = "cancelled") -> None:
         if self.status is TaskStatus.COMPLETED:
             return
+        self.pending_approval_tool = None
         self.status = TaskStatus.CANCELLED
         self.finished_at = time.time()
         for step in self.steps:
@@ -159,6 +187,9 @@ class TaskState:
             "status": self.status.value,
             "createdAt": self.created_at,
             "finishedAt": self.finished_at,
+            "approvalRequests": self.approval_requests,
+            "approvalGrants": self.approval_grants,
+            "pendingApprovalTool": self.pending_approval_tool,
             "steps": [
                 {
                     "index": step.index,
